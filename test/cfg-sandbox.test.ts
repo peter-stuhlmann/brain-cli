@@ -1,0 +1,144 @@
+import { existsSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { bwrapArgs, detectSandbox, onPath, planSandbox, sandboxWrapper, seatbeltProfile, writableDirs, type SandboxProbe } from '../src/sandbox.js';
+import { useScratch } from './support/cfg-files.js';
+
+const scratch = useScratch('brain-cfg-sandbox-');
+
+const probe = (programs: string[], files: string[] = []): SandboxProbe => ({ hasProgram: (program) => programs.includes(program), hasFile: (file) => files.includes(file) });
+/** A path with its links followed, as far as it exists. */
+const real = (path: string) => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+};
+
+describe('onPath', () => {
+  it('finds a program in the folders of the PATH, with the endings of PATHEXT on Windows', () => {
+    const one = scratch.folder('bin1');
+    const two = scratch.folder('bin2');
+    scratch.write('bin2/tool', '');
+    scratch.write('bin2/script.CMD', '');
+    scratch.folder('bin1', 'folder-tool');
+    const PATH = ['', one, two].join(delimiter);
+    expect(onPath('tool', 'linux', { PATH })).toBe(true);
+    expect(onPath('script', 'linux', { PATH })).toBe(false);
+    expect(onPath('folder-tool', 'linux', { PATH })).toBe(false);
+    expect(onPath('script', 'win32', { Path: PATH, PATHEXT: '.EXE;.CMD' })).toBe(true);
+    expect(onPath('script', 'win32', { PATH })).toBe(true);
+    expect(onPath('script', 'win32', { PATH, PATHEXT: '.EXE' })).toBe(false);
+    expect(onPath('tool', 'linux', {})).toBe(false);
+  });
+
+  it('looks at the real PATH by default', () => {
+    expect(onPath('node')).toBe(true);
+    expect(onPath('brain-no-such-program-for-tests')).toBe(false);
+  });
+});
+
+describe('detectSandbox', () => {
+  it('uses bubblewrap on Linux, where it is installed', () => {
+    expect(detectSandbox('linux', probe(['bwrap']))).toEqual({ kind: 'bwrap' });
+    expect(detectSandbox('linux', probe([]))).toEqual({ reason: 'The sandbox needs bubblewrap. Install it, e.g. with: sudo apt install bubblewrap' });
+  });
+
+  it('uses sandbox-exec on macOS, where it is there', () => {
+    expect(detectSandbox('darwin', probe([], ['/usr/bin/sandbox-exec']))).toEqual({ kind: 'seatbelt' });
+    expect(detectSandbox('darwin', probe([]))).toEqual({ reason: 'The sandbox needs /usr/bin/sandbox-exec, which is missing.' });
+  });
+
+  it('has none on Windows', () => {
+    expect(detectSandbox('win32', probe(['bwrap'], ['/usr/bin/sandbox-exec']))).toEqual({ reason: 'The sandbox is available on macOS and Linux only. On Windows, run brain inside WSL to use it.' });
+  });
+
+  it('looks at this computer by default', () => {
+    expect(detectSandbox()).toEqual(detectSandbox(process.platform));
+    expect(detectSandbox('darwin')).toEqual(detectSandbox('darwin', { hasProgram: () => false, hasFile: existsSync }));
+    expect(detectSandbox('linux')).toEqual(onPath('bwrap') ? { kind: 'bwrap' } : detectSandbox('linux', probe([])));
+  });
+});
+
+describe('planSandbox', () => {
+  const none = { reason: 'no sandbox here' };
+
+  it('does nothing when neither the option nor the setting asks for it', () => {
+    expect(planSandbox(false, undefined, none)).toBeUndefined();
+    expect(planSandbox(false, false, { kind: 'bwrap' })).toBeUndefined();
+  });
+
+  it('uses the sandbox there is, with the settings', () => {
+    expect(planSandbox(true, undefined, { kind: 'bwrap' })).toEqual({ use: 'bwrap', config: {} });
+    expect(planSandbox(false, { network: true }, { kind: 'seatbelt' })).toEqual({ use: 'seatbelt', config: { network: true } });
+  });
+
+  it('fails without one when the option asks or the setting insists, and otherwise goes on without', () => {
+    expect(planSandbox(true, undefined, none)).toEqual({ fail: 'no sandbox here' });
+    expect(planSandbox(false, { failIfUnavailable: true }, none)).toEqual({ fail: 'no sandbox here' });
+    expect(planSandbox(false, true, none)).toEqual({ skip: 'no sandbox here' });
+  });
+
+  it('looks for the sandbox of this computer by default', () => {
+    const found = detectSandbox();
+    expect(planSandbox(false, true)).toEqual('kind' in found ? { use: found.kind, config: {} } : { skip: found.reason });
+  });
+});
+
+describe('writableDirs', () => {
+  it('are the project, the temp folders and the further folders, each once, with links followed', () => {
+    const project = scratch.folder('project');
+    const dirs = writableDirs(project, { write: [project, scratch.at('not-there')] });
+    expect(dirs).toEqual([...new Set([real(project), real(tmpdir()), real('/tmp'), scratch.at('not-there')])]);
+    expect(writableDirs(project)).toEqual(dirs.slice(0, -1));
+  });
+});
+
+describe('seatbeltProfile', () => {
+  it('allows writing in the writable folders only, hides the secrets and the network', () => {
+    const home = scratch.folder('home');
+    scratch.folder('home', '.ssh');
+    scratch.write('home/.netrc', 'machine x');
+    const project = scratch.folder('project');
+    const profile = seatbeltProfile(project, {}, home);
+    const quoted = (path: string) => `"${path.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+    expect(profile.split('\n').slice(0, 3)).toEqual(['(version 1)', '(allow default)', '(deny file-write*)']);
+    expect(profile).toContain(`(subpath ${quoted(real(project))})`);
+    expect(profile).toContain(`(deny file-read* (subpath ${quoted(real(join(home, '.ssh')))}))`);
+    expect(profile).toContain(`(deny file-read* (subpath ${quoted(real(join(home, '.netrc')))}))`);
+    expect(profile).not.toContain('.aws');
+    expect(profile.endsWith('(deny network*)')).toBe(true);
+    expect(seatbeltProfile(project, { network: true }, home)).not.toContain('(deny network*)');
+  });
+});
+
+describe('bwrapArgs', () => {
+  it('binds the writable folders that exist, covers the secrets and cuts the network', () => {
+    const home = scratch.folder('home');
+    scratch.folder('home', '.aws');
+    scratch.write('home/.npmrc', 'token');
+    const project = scratch.folder('project');
+    const args = bwrapArgs(project, { write: [scratch.at('missing')] }, home);
+    expect(args.slice(0, 7)).toEqual(['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc']);
+    expect(args.join(' ')).toContain(`--bind ${real(project)} ${real(project)}`);
+    expect(args).not.toContain(scratch.at('missing'));
+    expect(args.join(' ')).toContain(`--tmpfs ${join(home, '.aws')}`);
+    expect(args.join(' ')).toContain(`--ro-bind /dev/null ${join(home, '.npmrc')}`);
+    expect(args.slice(-5)).toEqual(['--unshare-net', '--die-with-parent', '--new-session', '--chdir', real(project)]);
+    expect(bwrapArgs(project, { network: true }, home)).not.toContain('--unshare-net');
+  });
+});
+
+describe('sandboxWrapper', () => {
+  it('runs the shell inside bubblewrap or sandbox-exec', () => {
+    const project = scratch.folder('project');
+    const bwrap = sandboxWrapper('bwrap', project)('/bin/sh', ['-c', 'ls']);
+    expect(bwrap.file).toBe('bwrap');
+    expect(bwrap.args.slice(-3)).toEqual(['/bin/sh', '-c', 'ls']);
+    expect(bwrap.args).toEqual([...bwrapArgs(project), '/bin/sh', '-c', 'ls']);
+    const seatbelt = sandboxWrapper('seatbelt', project, { network: true })('/bin/zsh', ['-c', 'ls']);
+    expect(seatbelt).toEqual({ file: '/usr/bin/sandbox-exec', args: ['-p', seatbeltProfile(project, { network: true }), '/bin/zsh', '-c', 'ls'] });
+  });
+});

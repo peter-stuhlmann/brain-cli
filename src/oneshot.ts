@@ -1,0 +1,187 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import type { TurnResult } from './agent.js';
+import type { Options } from './cli-options.js';
+import { ConfigError } from './config.js';
+import { HeadlessOutput, OUTPUT_FORMATS, readInputLine, type OutputFormat } from './headless.js';
+import type { PastedImage } from './mentions.js';
+import { permissionModeInForce } from './startup-settings.js';
+import type { SessionSetup } from './startup.js';
+import { expandSlash } from './slash.js';
+import { pc } from './ui.js';
+import type { Usage } from './usage.js';
+import { isRecord } from './values.js';
+import { messageOf } from './error-text.js';
+
+/**
+ * A one-shot run (`brain -p`, or input piped in): the answer goes to stdout as text, as one JSON
+ * object, or as a stream of JSON lines; the input may be a stream of messages too.
+ */
+
+
+/** The formats of a run, as the options give them. */
+export interface Formats {
+  output: OutputFormat;
+  input: 'text' | 'stream-json';
+}
+
+const isOutputFormat = (value: string): value is OutputFormat => (OUTPUT_FORMATS as readonly string[]).includes(value);
+
+/** Reads and checks --output-format and --input-format, and what they need. */
+export function readFormats(values: Options): Formats {
+  const output = values['output-format'] ?? 'text';
+  if (!isOutputFormat(output)) throw new ConfigError(`Unknown output format "${output}". Use one of: ${OUTPUT_FORMATS.join(', ')}.`);
+  const input = values['input-format'] ?? 'text';
+  if (input !== 'text' && input !== 'stream-json') throw new ConfigError('--input-format is text or stream-json.');
+  if (input === 'stream-json' && output !== 'stream-json') throw new ConfigError('--input-format stream-json needs --output-format stream-json.');
+  if (output === 'stream-json' && !values.verbose) throw new ConfigError('--output-format stream-json needs --verbose, as with Claude Code.');
+  return { output, input };
+}
+
+/** The output for json and stream-json; undefined for text, where the answer is printed as it comes. */
+export function headlessOutput(formats: Formats, values: Options, stdout: NodeJS.WritableStream): HeadlessOutput | undefined {
+  if (formats.output === 'text') return undefined;
+  return new HeadlessOutput(formats.output, { partial: values['include-partial-messages'], write: (line) => void stdout.write(line) });
+}
+
+/** What was used since an earlier count. */
+function lessUsage(now: Usage, before: Usage): Usage {
+  return { requests: now.requests - before.requests, input: now.input - before.input, cached: now.cached - before.cached, cacheWrite: now.cacheWrite - before.cacheWrite, output: now.output - before.output };
+}
+
+/** What a one-shot run is given besides the session. */
+export interface OneShotInput {
+  formats: Formats;
+  headless?: HeadlessOutput;
+  /** The words after the options, and what was piped in. */
+  prompt: string;
+  piped: string;
+  version: string;
+
+}
+
+/** The JSON schema of --json-schema: the text itself, or a file (relative to `cwd`) that holds it. */
+function readSchema(value: string, cwd: string): Record<string, unknown> {
+  const file = resolve(cwd, value);
+  const text = existsSync(file) ? readFileSync(file, 'utf8') : value;
+  const schema: unknown = JSON.parse(text);
+  if (!isRecord(schema)) throw new ConfigError('--json-schema must be a JSON object.');
+  return schema;
+}
+
+/** Resolves when a sub-agent in the background has ended, or at until (epoch ms), whichever comes first. */
+async function settledOrLater(agent: SessionSetup['agent'], until: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const later = new Promise<void>((done) => (timer = setTimeout(done, Math.max(0, until - Date.now()))));
+  await Promise.race([agent.backgroundSettled(), later]);
+  clearTimeout(timer);
+}
+
+/** Answers once and ends the session; returns the exit code: 0, 1 for a failure, 130 when it was stopped. */
+export async function runOneShot(session: SessionSetup, { formats, headless, prompt, piped, version }: OneShotInput): Promise<number> {
+  const { agent, approver, term, app, values, hub, skills, plugins, style, profile, mainAgent, tree, cwd } = session;
+  const started = Date.now();
+  const turn = new AbortController();
+  const stop = () => {
+    turn.abort();
+    term.cancelQuestion();
+  };
+  term.onInterrupt = stop;
+  term.onEscape = stop;
+  term.inputLocked = true; // only approval prompts read the keyboard
+  app.events.on('SIGINT', stop);
+  headless?.init({
+    sessionId: agent.sessionId,
+    cwd,
+    model: profile.model,
+    tools: agent.toolNames,
+    mcpServers: hub.statuses.map((status) => ({ name: status.name, status: status.state })),
+    permissionMode: permissionModeInForce(approver),
+    slashCommands: skills.filter((skill) => skill.userInvocable).map((skill) => skill.name),
+    agents: agent.subAgents.map((item) => item.name),
+    skills: skills.map((skill) => skill.name),
+    plugins: plugins.map((plugin) => ({ name: plugin.name, path: plugin.root })),
+    outputStyle: style?.name ?? 'default',
+    version,
+  });
+  const finish = async () => {
+    app.events.off('SIGINT', stop);
+    await session.finish('other');
+  };
+
+  /** Sends one message, as typed: "/skill words" and "/mcp__server__prompt words" work as in a session. */
+  const sendOne = async (text: string, images: PastedImage[] = []): Promise<TurnResult> => {
+    const expanded = values['disable-slash-commands'] ? undefined : await expandSlash(text, { agent, hub }, turn.signal);
+    if (!expanded) return agent.send(text, turn.signal, { images });
+    if ('done' in expanded) return 'ok';
+    return agent.send(expanded.send, turn.signal, { images: [...images, ...(expanded.images ?? [])], grant: expanded.grant, skill: expanded.skill });
+  };
+
+  let result: TurnResult = 'ok';
+  const errors: string[] = [];
+  const answers = () => agent.messages.filter((message) => message.role === 'assistant').length;
+  /** Where a run started: the result counts what came after, not what a resumed conversation held already. */
+  const mark = () => ({ at: Date.now(), usage: { ...agent.usage }, answers: answers() });
+  const report = (since: ReturnType<typeof mark>, outcome: TurnResult, structured?: unknown) =>
+    headless?.result({
+      sessionId: agent.sessionId,
+      ok: outcome === 'ok' && !agent.ranOutOfSteps,
+      subtype: agent.ranOutOfSteps ? 'error_max_turns' : outcome === 'ok' ? 'success' : 'error_during_execution',
+      result: agent.lastAnswer(),
+      started: since.at,
+      turns: answers() - since.answers,
+      usage: lessUsage(agent.usage, since.usage),
+      structured,
+      errors,
+    });
+  let since = mark();
+  try {
+    if (formats.input === 'stream-json') {
+      // One user message per line; each is answered, with a result of its own, before the next is read.
+      for await (const line of createInterface({ input: app.stdin, crlfDelay: Infinity })) {
+        const message = readInputLine(line);
+        if (!message) continue;
+        since = mark();
+        result = await sendOne(message.text, message.images.map((image, i) => ({ label: `[Image #${i + 1}]`, image })));
+        report(since, result);
+        if (result !== 'ok' || turn.signal.aborted) break;
+      }
+    } else {
+      // The first message of an agent counts only when nothing else was given.
+      const text = [values.print, prompt, piped].filter(Boolean).join('\n\n') || mainAgent?.initialPrompt || '';
+      if (!text) throw new ConfigError('No prompt given. Usage: brain -p "your question"');
+      result = await sendOne(text);
+    }
+  } catch (err) {
+    await finish();
+    throw new ConfigError(messageOf(err));
+  }
+  // Reports of sub-agents in the background go to the model; while some still work, the next one to end is waited for.
+  const waitUntil = Date.now() + app.backgroundWaitMs;
+  while (result === 'ok' && !turn.signal.aborted && Date.now() < waitUntil) {
+    const answered = await agent.sendReports(turn.signal);
+    if (answered) result = answered;
+    else if (agent.backgroundTasks.length) await settledOrLater(agent, waitUntil);
+    else break;
+  }
+  // The result as data of a given shape.
+  let structured: unknown;
+  const schema = values['json-schema'];
+  if (schema && result === 'ok') {
+    try {
+      structured = await agent.structured(readSchema(schema, app.cwd), turn.signal);
+      if (formats.output === 'text') app.stdout.write(`${JSON.stringify(structured, null, 2)}\n`);
+    } catch (err) {
+      errors.push(`The structured output could not be made: ${messageOf(err)}`);
+      result = 'error';
+    }
+  }
+  // With a stream of messages each had its result already; otherwise the one run gets it now.
+  if (formats.input !== 'stream-json') report({ ...since, at: started }, result, structured);
+  for (const error of errors) term.log(pc.red(error));
+  await finish();
+  if (tree) app.stderr.write(pc.dim(`The work is in the worktree ${tree.path} (branch ${tree.branch}).\n`));
+  if (result === 'ok' && !agent.ranOutOfSteps) return 0;
+  return result === 'aborted' ? 130 : 1;
+}

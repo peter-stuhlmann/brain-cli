@@ -1,0 +1,95 @@
+{
+  "name": "brain-vscode",
+  "displayName": "brain",
+  "description": "Connects the terminal agent brain to the editor: the file and selection in front, the editor's diagnostics, and proposed changes as a diff to accept or reject.",
+  "version": "0.1.0",
+  "publisher": "brain-cli",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "brain",
+    "ai",
+    "agent",
+    "terminal"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "brain.start",
+        "title": "Start in terminal",
+        "category": "brain"
+      },
+      {
+        "command": "brain.insertReference",
+        "title": "Insert file reference",
+        "category": "brain"
+      },
+      {
+        "command": "brain.acceptDiff",
+        "title": "Accept change",
+        "category": "brain",
+        "icon": "$(check)"
+      },
+      {
+        "command": "brain.rejectDiff",
+        "title": "Reject change",
+        "category": "brain",
+        "icon": "$(close)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "brain.acceptDiff",
+          "when": "brain.diffActive && isInDiffEditor && resourceScheme == 'brain-diff'",
+          "group": "navigation@1"
+        },
+        {
+          "command": "brain.rejectDiff",
+          "when": "brain.diffActive && isInDiffEditor && resourceScheme == 'brain-diff'",
+          "group": "navigation@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "brain.acceptDiff",
+          "when": "brain.diffActive"
+        },
+        {
+          "command": "brain.rejectDiff",
+          "when": "brain.diffActive"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "brain.start",
+        "key": "ctrl+alt+shift+b",
+        "mac": "cmd+alt+shift+b"
+      }
+    ],
+    "configuration": {
+      "title": "brain",
+      "properties": {
+        "brain.command": {
+          "type": "string",
+          "default": "brain",
+          "scope": "machine",
+          "description": "The command that \"brain: Start in terminal\" runs. Change it when brain is not on the PATH. It cannot be set by a workspace."
+        }
+      }
+    }
+  }
+}

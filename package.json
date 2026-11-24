@@ -1,0 +1,50 @@
+{
+  "name": "brain-cli",
+  "version": "0.7.0",
+  "description": "Terminal AI agent for any model: custom provider, base URL and API key",
+  "type": "module",
+  "bin": {
+    "brain": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsc -p tsconfig.json --watch",
+    "test": "npm run build && vitest run",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "prepare": "npm run build",
+    "coverage": "npm run build && vitest run --coverage"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@ai-sdk/amazon-bedrock": "^5.0.146",
+    "@ai-sdk/anthropic": "^4.0.107",
+    "@ai-sdk/azure": "^4.0.130",
+    "@ai-sdk/google": "^4.0.124",
+    "@ai-sdk/mcp": "^2.0.102",
+    "@ai-sdk/openai": "^4.0.122",
+    "@ai-sdk/openai-compatible": "^3.0.94",
+    "@aws-sdk/credential-providers": "^3.1175.0",
+    "ai": "^7.0.179",
+    "diff": "^9.0.0",
+    "picocolors": "^1.1.1",
+    "unpdf": "1.7.0",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@smithy/eventstream-codec": "^4.5.2",
+    "@smithy/util-utf8": "^4.5.2",
+    "@types/node": "^26.6.6",
+    "@vitest/coverage-v8": "^5.1.1",
+    "@xterm/headless": "^6.0.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.1"
+  },
+  "author": "Peter R. Stuhlmann"
+}

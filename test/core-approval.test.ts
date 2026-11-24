@@ -1,0 +1,324 @@
+import { describe, expect, it } from 'vitest';
+import { Approver, callScope, commandPrefix, commandPrefixes, DENIED, DONT_ASK_DENIED, forbiddenBy, isReadOnlyCommand, PLAN_DENIED, type ApprovalRequest, type ApproverOptions } from '../src/approval.js';
+import type { Choice } from '../src/ui.js';
+import { ScriptedTerminal } from './support/core-terminal.js';
+
+/** Who decides about an action, and what the user is asked. */
+
+const make = (options: ApproverOptions = {}, interactive = true) => {
+  const term = new ScriptedTerminal(interactive);
+  const approver = new Approver(term.term, options);
+  const denied: string[] = [];
+  approver.onDenied = (_request, why) => denied.push(why);
+  return { term, approver, denied };
+};
+/** The labels and keys the last question offered. */
+const offered = (choices: Array<Choice<unknown>>) => choices.map((choice) => `${choice.key}:${choice.label}`);
+
+describe('commands', () => {
+  it('finds the part of a command that says what it does', () => {
+    expect(commandPrefix('git status --short')).toBe('git status');
+    expect(commandPrefix('git --version')).toBe('git');
+    expect(commandPrefix('ls -la')).toBe('ls');
+    expect(commandPrefix('  ')).toBeUndefined();
+    expect(commandPrefix('a && b')).toBeUndefined();
+    expect(commandPrefixes('FOO=1 sudo git push -f; cd x | env LANG=C npm test $(rm -rf /)')).toEqual(['git', 'git push', 'cd', 'cd x', 'npm', 'npm test', 'rm', 'rm -rf']);
+    expect(commandPrefixes('time   ')).toEqual([]);
+  });
+
+  it('knows commands that only look', () => {
+    expect(isReadOnlyCommand('git log -3')).toBe(true);
+    expect(isReadOnlyCommand('git diff --output=x')).toBe(false);
+    expect(isReadOnlyCommand('git branch')).toBe(true);
+    expect(isReadOnlyCommand('git branch -D x')).toBe(false);
+    expect(isReadOnlyCommand('ls; rm x')).toBe(false);
+  });
+});
+
+describe('Approver settings', () => {
+  it('lets an administrator switch off --yes', () => {
+    const { approver } = make({ yes: true, noYes: true });
+    expect(approver.autoApprove).toBe(false);
+    approver.autoApprove = true;
+    expect(approver.autoApprove).toBe(false);
+    const free = make().approver;
+    free.autoApprove = true;
+    expect(free.autoApprove).toBe(true);
+  });
+
+  it('adds rules of each kind and shows them', () => {
+    const { approver } = make({ allow: [' Web ', 'edit'] });
+    approver.add('allow', ['shell:git status']);
+    approver.add('ask', ['Web:Example.com']);
+    approver.add('deny', ['shell:rm', '']);
+    expect(approver.rules).toEqual(['edit', 'shell:git status', 'web']);
+    expect(approver.limits).toEqual({ deny: ['shell:rm'], ask: ['web:example.com'] });
+  });
+
+  it('says without asking whether something may happen now', () => {
+    const { approver } = make({ allow: ['shell:npm test'], deny: ['web:evil.com'], ask: ['shell:npm publish'] });
+    expect(approver.precheck({ kind: 'web', subject: 'api.evil.com' })).toBe('the rule "web:evil.com" forbids it');
+    expect(approver.precheck({ kind: 'shell', subject: 'npm test' })).toBeNull();
+    expect(approver.precheck({ kind: 'shell', subject: 'npm publish' })).toBe('it needs your approval');
+    expect(approver.precheck({ kind: 'edit', subject: 'a' })).toBe('it needs your approval');
+    approver.mode = 'plan';
+    expect(approver.precheck({ kind: 'shell', subject: 'npm test' })).toBe('plan mode is on');
+    expect(approver.precheck({ kind: 'web', subject: 'example.com' })).toBe('it needs your approval');
+  });
+
+  it('grants rules for a while, also the same rule twice', async () => {
+    const { approver } = make({}, false);
+    const one = approver.grant(['shell:npm test']);
+    const two = approver.grant(['shell:npm test']);
+    expect(await approver.request({ kind: 'shell', subject: 'npm test -- -u' })).toBeNull();
+    one();
+    expect(await approver.request({ kind: 'shell', subject: 'npm test' })).toBeNull();
+    two();
+    two(); // taking back twice changes nothing
+    expect(await approver.request({ kind: 'shell', subject: 'npm test' })).toBe(DENIED);
+  });
+
+  it('lets files in a free folder change without asking, unless a rule forbids it', async () => {
+    const { approver } = make({ deny: ['edit'] }, false);
+    approver.allowFolder('C:\\notes');
+    approver.allowFolder('C:\\notes');
+    expect(await approver.request({ kind: 'edit', subject: 'c:/Notes/MEMORY.md' })).toBe(forbiddenBy('edit'));
+    const free = make({}, false).approver;
+    free.allowFolder('C:\\notes');
+    expect(await free.request({ kind: 'edit', subject: 'C:\\notes\\a.md' })).toBeNull();
+    expect(await free.request({ kind: 'edit', subject: 'C:\\notesX\\a.md' })).toBe(DENIED);
+  });
+
+  it('handles one request at a time, and goes on after one that failed', async () => {
+    const { approver } = make({ yes: true });
+    const failing = approver.exclusive(async () => {
+      throw new Error('question failed');
+    });
+    const after = approver.exclusive(async () => 'asked');
+    await expect(failing).rejects.toThrow('question failed');
+    expect(await after).toBe('asked');
+    // A hook that fails leaves the question to the user; a question that fails does not block the next one.
+    const asking = make();
+    asking.approver.onPermissionRequest = async () => {
+      throw new Error('hook broke');
+    };
+    asking.term.answers = [() => {
+      throw new Error('terminal gone');
+    }, 'yes'];
+    await expect(asking.approver.request({ kind: 'edit', subject: 'x' })).rejects.toThrow('terminal gone');
+    expect(await asking.approver.request({ kind: 'edit', subject: 'x' })).toBeNull();
+  });
+});
+
+describe('rules that allow', () => {
+  it('covers subdomains only for rules that forbid or ask', async () => {
+    const { approver } = make({ allow: ['web:example.com'], ask: ['web:secret.org'] }, false);
+    expect(await approver.request({ kind: 'web', subject: 'Example.com' })).toBeNull();
+    expect(await approver.request({ kind: 'web', subject: 'docs.example.com' })).toBe(DENIED);
+    const strict = make({ deny: ['web:example.com'] }, false).approver;
+    expect(await strict.request({ kind: 'web', subject: 'docs.example.com' })).toBe(forbiddenBy('web:example.com'));
+    expect(await strict.request({ kind: 'web', subject: 'example.com' })).toBe(forbiddenBy('web:example.com'));
+    expect(await strict.request({ kind: 'web' })).toBe(DENIED);
+  });
+
+  it('allows an MCP tool by itself or by its server, and reading by folder', async () => {
+    const { approver } = make({ allow: ['mcp:github/search', 'mcp:files', 'read:C:\\shared'] }, false);
+    expect(await approver.request({ kind: 'mcp', subject: 'GitHub/Search', group: 'github' })).toBeNull();
+    expect(await approver.request({ kind: 'mcp', subject: 'github/create', group: 'github' })).toBe(DENIED);
+    expect(await approver.request({ kind: 'mcp', subject: 'files/read', group: 'Files' })).toBeNull();
+    expect(await approver.request({ kind: 'mcp', subject: 'other/x' })).toBe(DENIED);
+    expect(await approver.request({ kind: 'read', subject: 'c:/shared/deep/file' })).toBeNull();
+    expect(await approver.request({ kind: 'read', subject: 'C:\\elsewhere' })).toBe(DENIED);
+  });
+
+  it('lets sandboxed and read-only commands run, and file changes in "edits" mode', async () => {
+    const { approver } = make({}, false);
+    expect(await approver.request({ kind: 'shell', subject: 'make all', sandboxed: true })).toBeNull();
+    expect(await approver.request({ kind: 'shell', subject: 'git status' })).toBeNull();
+    expect(await approver.request({ kind: 'shell' })).toBe(DENIED);
+    approver.mode = 'edits';
+    expect(await approver.request({ kind: 'edit', subject: 'a' })).toBeNull();
+    expect(await approver.request({ kind: 'shell', subject: 'make' })).toBe(DENIED);
+  });
+});
+
+describe('plan mode and the modes of sub-agents', () => {
+  it('allows only what changes nothing in plan mode', async () => {
+    const { approver, denied } = make({ yes: true });
+    approver.mode = 'plan';
+    expect(await approver.request({ kind: 'edit', subject: 'a' })).toBe(PLAN_DENIED);
+    expect(await approver.request({ kind: 'shell', subject: 'make' })).toBe(PLAN_DENIED);
+    expect(await approver.request({ kind: 'shell' })).toBe(PLAN_DENIED);
+    expect(await approver.request({ kind: 'shell', subject: 'git status' })).toBeNull();
+    expect(await approver.request({ kind: 'mcp', subject: 's/t' })).toBe(PLAN_DENIED);
+    expect(await approver.request({ kind: 'mcp', subject: 's/t', readOnly: true })).toBeNull();
+    expect(await approver.request({ kind: 'web', subject: 'x.org' })).toBeNull();
+    expect(await approver.request({ kind: 'read', subject: '/x' })).toBeNull();
+    expect(denied).toEqual([PLAN_DENIED, PLAN_DENIED, PLAN_DENIED, PLAN_DENIED]);
+  });
+
+  it('follows the permission mode of a sub-agent', async () => {
+    const { approver } = make({}, false);
+    expect(await approver.request({ kind: 'edit', subject: 'a', mode: 'plan' })).toBe(PLAN_DENIED);
+    expect(await approver.request({ kind: 'edit', subject: 'a', mode: 'acceptEdits' })).toBeNull();
+    expect(await approver.request({ kind: 'shell', subject: 'make', mode: 'acceptEdits' })).toBe(DENIED);
+    expect(await approver.request({ kind: 'shell', subject: 'make', mode: 'bypassPermissions' })).toBeNull();
+    expect(await approver.request({ kind: 'shell', subject: 'make', mode: 'dontAsk' })).toBe(DONT_ASK_DENIED);
+  });
+
+  it('refuses in "don\'t ask" mode what would need a question, and still shows the change', async () => {
+    const { approver, term } = make();
+    approver.dontAsk = true;
+    expect(await approver.request({ kind: 'edit', subject: 'a', details: 'THE DIFF', showAlways: true })).toBe(DONT_ASK_DENIED);
+    expect(await approver.request({ kind: 'edit', subject: 'a', details: 'HIDDEN' })).toBe(DONT_ASK_DENIED);
+    expect(term.logs).toEqual(['THE DIFF']);
+  });
+});
+
+describe('hooks, the editor and an approval tool', () => {
+  it('follows a hook that decided about the call: allow, or ask in any case', async () => {
+    const { approver, term } = make({ yes: true }, false);
+    const shown = { kind: 'edit' as const, subject: 'a', details: 'DIFF', showAlways: true };
+    expect(await callScope.run({ decision: 'allow' }, () => make({}, false).approver.request({ kind: 'shell', subject: 'make' }))).toBeNull();
+    expect(await approver.request(shown)).toBeNull();
+    expect(term.logs).toEqual(['DIFF']);
+    expect(await callScope.run({ decision: 'ask' }, () => approver.request({ kind: 'shell', subject: 'make' }))).toBe(DENIED);
+    expect(term.text).toContain('(the rule "a hook" asks for a question each time)');
+  });
+
+  it('lets a PermissionRequest hook allow or deny before the user is asked', async () => {
+    const { approver, term } = make({}, false);
+    const answers: Array<{ behavior: 'allow' | 'deny'; message?: string } | undefined> = [{ behavior: 'allow' }, { behavior: 'allow' }, { behavior: 'deny', message: 'not now' }, { behavior: 'deny' }];
+    const scopes: unknown[] = [];
+    approver.onPermissionRequest = async (_request, scope) => {
+      scopes.push(scope);
+      return answers.shift();
+    };
+    expect(await callScope.run({ tool: 'write_file', toolUseId: 't1' }, () => approver.request({ kind: 'edit', subject: 'a', details: 'SHOWN' }))).toBeNull();
+    expect(await approver.request({ kind: 'edit', subject: 'a' })).toBeNull();
+    expect(await approver.request({ kind: 'edit', subject: 'a' })).toBe('A hook of the user denied this: not now Do not retry it; continue differently.');
+    expect(await approver.request({ kind: 'edit', subject: 'a' })).toBe('A hook of the user denied this. Do not retry it; continue differently.');
+    expect(term.logs).toEqual(['SHOWN']);
+    expect(scopes[0]).toEqual({ tool: 'write_file', toolUseId: 't1' });
+  });
+
+  it('shows a file change in the editor, and asks in the terminal when that does not work', async () => {
+    const { approver, term } = make();
+    const verdicts: Array<'accepted' | 'rejected' | undefined | Error> = ['accepted', 'rejected', undefined, new Error('editor gone')];
+    approver.reviewInEditor = async () => {
+      const next = verdicts.shift();
+      if (next instanceof Error) throw next;
+      return next;
+    };
+    const prompts: string[] = [];
+    approver.onPrompt = (message) => prompts.push(message);
+    const change = { kind: 'edit' as const, subject: 'a.ts', proposed: 'new' };
+    expect(await approver.request(change)).toBeNull();
+    expect(await approver.request(change)).toBe(DENIED);
+    term.answers = ['yes', 'no'];
+    expect(await approver.request(change)).toBeNull();
+    expect(await approver.request(change)).toBe(DENIED);
+    expect(prompts[0]).toBe('brain wants to change a.ts; the change is shown in your editor');
+    expect(prompts.at(-1)).toBe('brain needs your approval to change a file: a.ts');
+    // A sub-agent in the background, or a change without content, is asked about in the terminal.
+    term.answers = ['yes', 'yes'];
+    expect(await approver.request({ ...change, asker: 'helper' })).toBeNull();
+    expect(await approver.request({ kind: 'edit', subject: 'a.ts' })).toBeNull();
+    expect(verdicts).toEqual([]);
+  });
+
+  it('asks an approval tool instead of the user', async () => {
+    const { approver } = make();
+    const verdicts: Array<{ behavior: 'allow' | 'deny'; message?: string } | Error | string> = [{ behavior: 'allow' }, { behavior: 'deny', message: 'too risky' }, { behavior: 'deny' }, new Error('offline'), 'plain'];
+    approver.promptTool = async () => {
+      const next = verdicts.shift()!;
+      if (next instanceof Error || typeof next === 'string') throw next;
+      return next;
+    };
+    const request: ApprovalRequest = { kind: 'shell', subject: 'make' };
+    expect(await approver.request(request)).toBeNull();
+    expect(await approver.request(request)).toBe('This was denied: too risky Do not retry it; continue differently.');
+    expect(await approver.request(request)).toBe('This was denied. Do not retry it; continue differently.');
+    expect(await approver.request(request)).toBe('This was denied: the approval tool failed: offline Do not retry it; continue differently.');
+    expect(await approver.request(request)).toBe('This was denied: the approval tool failed: plain Do not retry it; continue differently.');
+  });
+});
+
+describe('asking the user', () => {
+  it('refuses where there is no terminal, and says how to allow it', async () => {
+    const { approver, term } = make({ ask: ['web'] }, false);
+    expect(await approver.request({ kind: 'shell', subject: 'make' })).toBe(DENIED);
+    expect(term.logs.at(-1)).toContain('Denied: shell commands need approval and there is no terminal to ask. Pass --yes or --allow shell.');
+    expect(await approver.request({ kind: 'web', subject: 'x.org' })).toBe(DENIED);
+    expect(term.logs.at(-1)).toContain('(the rule "web" asks for a question each time)');
+  });
+
+  it('offers to allow a command for the session, but never a risky or chained one', async () => {
+    const { approver, term } = make();
+    let choices: Array<Choice<unknown>> = [];
+    term.answers = [
+      (offeredChoices: Array<Choice<unknown>>) => ((choices = offeredChoices), 'shell:npm test'),
+      (offeredChoices: Array<Choice<unknown>>) => ((choices = offeredChoices), 'yes'),
+      (offeredChoices: Array<Choice<unknown>>) => ((choices = offeredChoices), 'yes'),
+    ];
+    expect(await approver.request({ kind: 'shell', subject: 'npm test', details: 'DETAILS' })).toBeNull();
+    expect(offered(choices)).toEqual(['y:Yes', 'a:Yes, and don\'t ask again for "npm test" commands this session', 'n:No']);
+    expect(term.logs.slice(0, 2)).toEqual(['DETAILS', '']);
+    expect(await approver.request({ kind: 'shell', subject: 'npm test --watch' })).toBeNull(); // allowed from now on
+    expect(await approver.request({ kind: 'shell', subject: 'rm -rf build' })).toBeNull();
+    expect(offered(choices)).toEqual(['y:Yes', 'n:No']);
+    expect(await approver.request({ kind: 'shell', subject: 'a | b' })).toBeNull();
+    expect(offered(choices)).toEqual(['y:Yes', 'n:No']);
+  });
+
+  it('offers a rule for the tool and one for its server', async () => {
+    const { approver, term } = make();
+    let choices: Array<Choice<unknown>> = [];
+    term.answers = [(offeredChoices: Array<Choice<unknown>>) => ((choices = offeredChoices), 'mcp:github')];
+    expect(await approver.request({ kind: 'mcp', subject: 'github/search', group: 'GitHub' })).toBeNull();
+    expect(offered(choices)).toEqual(['y:Yes', "a:Yes, and don't ask again for this tool this session", "e:Yes, and don't ask again for any tool of GitHub this session", 'n:No']);
+    expect(await approver.request({ kind: 'mcp', subject: 'github/other', group: 'github' })).toBeNull();
+    term.answers = [(offeredChoices: Array<Choice<unknown>>) => ((choices = offeredChoices), 'no')];
+    expect(await approver.request({ kind: 'mcp', subject: 'lone/tool' })).toBe(DENIED);
+    expect(offered(choices)).toEqual(['y:Yes', "a:Yes, and don't ask again for this tool this session", 'n:No']);
+  });
+
+  it('offers rules for a folder, a host and every change of a kind', async () => {
+    const { approver, term } = make();
+    const seen: string[][] = [];
+    const record = (answer: unknown) => (offeredChoices: Array<Choice<unknown>>) => (seen.push(offered(offeredChoices)), answer);
+    term.answers = [record('read'), record('yes'), record('edit')];
+    expect(await approver.request({ kind: 'read', subject: 'C:\\other' })).toBeNull();
+    expect(seen[0]).toEqual(['y:Yes', "a:Yes, and don't ask again for anything in C:\\other this session", "e:Yes, and don't ask again for any reads outside the project folder this session", 'n:No']);
+    expect(await approver.request({ kind: 'read', subject: 'D:\\x' })).toBeNull(); // every read is allowed now
+    expect(await approver.request({ kind: 'web', subject: 'example.com' })).toBeNull();
+    expect(seen[1]).toEqual(['y:Yes', "a:Yes, and don't ask again for example.com this session", "e:Yes, and don't ask again for any web requests this session", 'n:No']);
+    expect(await approver.request({ kind: 'edit', subject: 'a.ts' })).toBeNull();
+    expect(seen[2]).toEqual(['y:Yes', "a:Yes, and don't ask again for any file changes this session", 'n:No']);
+    expect(await approver.request({ kind: 'edit', subject: 'b.ts' })).toBeNull();
+    expect(seen).toHaveLength(3);
+  });
+
+  it('offers only yes and no where a rule asks each time, and takes no answer as no', async () => {
+    const { approver, term, denied } = make({ ask: ['web:example.com'] });
+    let choices: Array<Choice<unknown>> = [];
+    term.answers = [(offeredChoices: Array<Choice<unknown>>) => ((choices = offeredChoices), null)];
+    expect(await approver.request({ kind: 'web', subject: 'example.com' })).toBe(DENIED);
+    expect(offered(choices)).toEqual(['y:Yes', 'n:No']);
+    expect(term.logs.at(-1)).toContain('Allow this web request?');
+    expect(denied).toEqual([DENIED]);
+  });
+
+  it('names a sub-agent in the background that asks', async () => {
+    const { approver, term } = make();
+    const prompts: string[] = [];
+    approver.onPrompt = (message) => prompts.push(message);
+    term.answers = ['yes', 'yes'];
+    expect(await approver.request({ kind: 'shell', subject: 'make', asker: 'helper' })).toBeNull();
+    expect(term.text).toContain('The sub-agent "helper" in the background wants to run a command');
+    expect(term.text).toContain(': make');
+    expect(await approver.request({ kind: 'web', asker: 'helper' })).toBeNull();
+    expect(term.logs.at(-1)).toMatch(/wants to use the web$/);
+    expect(prompts).toEqual(['brain needs your approval to run a command: make', 'brain needs your approval to use the web']);
+  });
+});
