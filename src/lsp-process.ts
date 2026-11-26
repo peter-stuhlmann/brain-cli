@@ -48,11 +48,13 @@ function isFile(path: string): boolean {
 
 /**
  * Looks a command up where Windows would and returns the batch file it stands for, if it is
- * one. A .com or .exe file is found by the system itself.
+ * one. A .com or .exe file is found by the system itself. A plain name is looked up on the PATH
+ * only, not in the project first as cmd.exe would: a project could otherwise put a file of that
+ * name there, and it would run as the language server.
  */
 export function batchFile(command: string, cwd: string, env: NodeJS.ProcessEnv): string | undefined {
   const searchPath = (env.PATH ?? env.Path ?? '').split(';').map((folder) => folder.replace(/"/g, '').trim()).filter(Boolean);
-  const folders = /[\\/]/.test(command) ? [cwd] : [cwd, ...searchPath];
+  const folders = /[\\/]/.test(command) ? [cwd] : searchPath;
   for (const folder of folders) {
     const path = resolve(cwd, folder, command);
     if (extname(command) && isFile(path)) return /\.(cmd|bat)$/i.test(path) ? path : undefined;

@@ -1,6 +1,8 @@
+import { existsSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
-import { relative, resolve } from 'node:path';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { errorText } from './agent/errors.js';
+import { realPath } from './approval.js';
 import { findImagePaths, formatBytes, imageType, inlineImage, loadImage, MAX_IMAGES_PER_MESSAGE, type ImageAttachment, type InlineImage } from './images.js';
 import { looksBinary } from './tools/files.js';
 
@@ -72,7 +74,8 @@ export function describeAttachment(item: Attachment): string {
  * Collects what a message mentions. Text files are recorded in `seen` (path →
  * modification time), which lets the model change them without reading them again.
  * Mentions that do not name anything are left alone. `pasted` are image files
- * to attach in any case (from the clipboard).
+ * to attach in any case (from the clipboard). With `onlyProject` (the user did not type the
+ * text) files outside the project are not attached: reading them asks first.
  */
 export async function attachMentions(
   text: string,
@@ -80,7 +83,13 @@ export async function attachMentions(
   seen: Map<string, number>,
   pasted: PastedImage[] = [],
   resources?: ResourceSource,
+  onlyProject = false,
 ): Promise<Mentioned> {
+  /** Inside the project, with links followed. */
+  const inProject = (file: string) => {
+    const inside = relative(realPath(cwd), realPath(file));
+    return !inside.startsWith('..') && !isAbsolute(inside);
+  };
   const attached: Attachment[] = [];
   const images: ImageAttachment[] = [];
   const problems: string[] = [];
@@ -122,6 +131,10 @@ export async function attachMentions(
     const range = /^(.+?)#L(\d+)(?:-L?(\d+))?$/.exec(mention);
     const file = resolve(cwd, range ? range[1]! : mention);
     const path = shown(file);
+    if (onlyProject && !inProject(file)) {
+      if (existsSync(file)) problems.push(`@${mention} was not attached: it is outside the project, and the message does not come from you.`);
+      continue;
+    }
     try {
       if (range) {
         const from = Number(range[2]);
@@ -166,7 +179,7 @@ export async function attachMentions(
   }
 
   // An image whose full path stands in the message, e.g. after dropping the file onto the terminal.
-  for (const file of findImagePaths(text)) await addImage(file, file);
+  for (const file of findImagePaths(text)) if (!onlyProject || inProject(file)) await addImage(file, file);
   for (const image of pasted) await addImage('file' in image ? image.file : image.image, image.label);
 
   const withBlocks = blocks.length ? `${text}\n\nContent of what the message mentions with "@":\n${blocks.join('\n')}` : text;

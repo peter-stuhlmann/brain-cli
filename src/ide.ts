@@ -7,7 +7,8 @@ import { configDir } from './config.js';
  * The link to the editor. With the brain extension installed (`vscode-extension/`),
  * VS Code and the editors built on it tell brain which file and selection the user is
  * looking at and which problems they found, and show a proposed change as a diff that
- * the user accepts or rejects there.
+ * the user accepts or rejects there. The plugin for JetBrains IDEs (`jetbrains-plugin/`,
+ * PhpStorm, IntelliJ IDEA, WebStorm and the others) speaks the same protocol.
  *
  * Every editor window runs a small server that only this machine can reach, and writes
  * a lock file `ide/<port>.json` into brain's folder: the port, a token that every

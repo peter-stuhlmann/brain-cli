@@ -171,14 +171,13 @@ export interface RunResult {
   stderr: string;
 }
 
-/** Options for a run: the parts of `MainIO` a test sets, and what is piped in. */
-export type RunOptions = Omit<MainIO, 'stdin' | 'stdout' | 'stderr'> & { stdin?: string; keepStdinOpen?: boolean };
+/** Options for a run: the parts of `MainIO` a test sets, what is piped in, and where the output goes for a test that watches it while brain runs. */
+export type RunOptions = Omit<MainIO, 'stdin' | 'stdout' | 'stderr'> & { stdin?: string; keepStdinOpen?: boolean; stdout?: Sink };
 
 /** Runs brain with its input and output as pipes, as in `echo … | brain -p … > file`. */
 export async function runPiped(argv: string[], options: RunOptions = {}): Promise<RunResult & { stdin: PipeIn }> {
-  const { stdin: text, keepStdinOpen, ...io } = options;
+  const { stdin: text, keepStdinOpen, stdout = new Sink(), ...io } = options;
   const stdin = new PipeIn();
-  const stdout = new Sink();
   const stderr = new Sink();
   if (!keepStdinOpen) stdin.end(text ?? '');
   else if (text) stdin.write(text);

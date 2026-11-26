@@ -7,7 +7,8 @@ import { withoutContext } from './context.js';
 import { ago, listSessions, type Session } from './session.js';
 import { truncate } from './text.js';
 import { GLYPH, pc, type Terminal } from './ui.js';
-import { formatTokens, loadUsageStore, usageTable, type Usage } from './usage.js';
+import { formatCost } from './prices.js';
+import { formatTokens, loadUsageStore, localDay, PERIODS, usageIn, usageTable, type Period, type Spent, type Usage, type UsageStore } from './usage.js';
 
 /** What the session shows about itself: the endpoint, the tokens used, the line under the input, a resumed conversation. */
 
@@ -19,26 +20,52 @@ export function describeProfile(profile: ResolvedProfile): string {
   return `${profile.name ? `${profile.name}: ` : ''}${profile.model} (${describeEndpoint(profile)})`;
 }
 
-/** The token report of `/usage` and `brain usage`. Without an agent it shows only the totals. */
-export function usageReport(agent?: Agent): string {
+const PERIOD_LABEL: Record<Period, string> = { today: 'Today', week: 'This week', month: 'This month', all: 'All time' };
+
+/** What was used in all, of all time: the costs are only known since they are counted per day. */
+function allTime(store: UsageStore, now: Date): Spent {
+  const counted = usageIn(store, 'all', now).total;
+  return { usage: store.total, cost: counted.cost, unpriced: counted.unpriced || store.total.requests > counted.usage.requests };
+}
+
+/**
+ * The report of `/usage` and `brain usage`: tokens and costs of this session (with an agent),
+ * today, this week, this month and of all time. For one span of time (`period`) it shows each model.
+ */
+export function usageReport(agent?: Agent, period?: Period, now = new Date()): string {
   const store = loadUsageStore();
-  const rows: Array<[string, Usage]> = [];
-  if (agent) rows.push(['This session', agent.usage]);
-  rows.push(['All sessions', store.total]);
-  const models = Object.entries(store.models).sort((a, b) => b[1].input + b[1].output - (a[1].input + a[1].output));
-  if (models.length > 1) for (const [name, usage] of models) rows.push([`  ${name}`, usage]);
+  const rows: Array<[string, Usage, Spent]> = [];
+  const unpriced = new Set<string>();
+  if (period) {
+    const { total, models } = usageIn(store, period, now);
+    const all = period === 'all' ? allTime(store, now) : total;
+    rows.push([PERIOD_LABEL[period], all.usage, all]);
+    for (const [name, spent] of Object.entries(models).sort((a, b) => b[1].cost - a[1].cost || b[1].usage.input - a[1].usage.input)) {
+      rows.push([`  ${name}`, spent.usage, spent]);
+      if (spent.unpriced) unpriced.add(name);
+    }
+  } else {
+    if (agent) {
+      rows.push(['This session', agent.usage, { usage: agent.usage, cost: agent.cost, unpriced: agent.unpriced.size > 0 }]);
+      for (const name of agent.unpriced) unpriced.add(name);
+    }
+    for (const span of PERIODS) {
+      const spent = span === 'all' ? allTime(store, now) : usageIn(store, span, now).total;
+      rows.push([PERIOD_LABEL[span], spent.usage, spent]);
+    }
+    for (const [name, spent] of Object.entries(usageIn(store, 'month', now).models)) if (spent.unpriced) unpriced.add(name);
+  }
 
   const [header = '', ...body] = usageTable(rows);
-  const lines = [pc.bold('Token usage'), `  ${pc.dim(header)}`, ...body.map((row) => `  ${row}`)];
-  if (agent) {
+  const lines = [pc.bold(period ? `Usage: ${PERIOD_LABEL[period].toLowerCase()}` : 'Usage'), `  ${pc.dim(header)}`, ...body.map((row) => `  ${row}`)];
+  if (agent && !period) {
     const share = Math.round(agent.contextShare() * 100);
     lines.push('', `  Context in use: ${formatTokens(agent.contextTokens)} of ${formatTokens(agent.window)} tokens (${share}%)`);
   }
-  lines.push(
-    '',
-    pc.dim('  Cached is the part of the input that the provider read from its cache.'),
-    pc.dim(`  Not every provider reports it. All sessions are counted since ${store.since.slice(0, 10)}.`),
-  );
+  lines.push('', pc.dim('  Cached is the part of the input that the provider read from its cache; not every provider reports it.'));
+  lines.push(pc.dim('  Costs are in US dollars, from the public price list of LiteLLM and the "prices" of your config; models in your local network cost nothing.'));
+  if (unpriced.size) lines.push(pc.dim(`  * or ?: no price is known for ${[...unpriced].sort().join(', ')}. Set one in the config: "prices": { "<model>": { "input": …, "output": … } } (dollars per million tokens).`));
+  lines.push(pc.dim(`  Tokens are counted since ${store.since.slice(0, 10)}, costs per day since ${Object.keys(store.days).sort()[0] ?? localDay(now)}.${period ? '' : ' /usage today|week|month|all shows each model.'}`));
   return lines.join('\n');
 }
 
@@ -54,11 +81,13 @@ export function statusLine(agent: Agent, approver: Approver, columns = process.s
   const tokens = agent.usage.requests ? `${formatTokens(agent.usage.input)} in · ${formatTokens(agent.usage.output)} out` : '';
   const effort = agent.effort ? `effort ${agent.effort}` : agent.thinking ? 'thinking on' : '';
   const goal = agent.goal ? 'goal set' : '';
+  // What the session cost, once it cost anything; "*" when the price of some model is not known.
+  const cost = agent.cost > 0 ? `${formatCost(agent.cost)}${agent.unpriced.size ? '*' : ''}` : '';
   // Each entry leaves out one more part, from the least important on; the last one always fits.
   const variants = [
-    [agent.profile.model, mode, effort, goal, context, tokens, '/help'],
-    [agent.profile.model, mode, effort, goal, context, tokens],
-    [agent.profile.model, mode, effort, context],
+    [agent.profile.model, mode, effort, goal, context, tokens, cost, '/help'],
+    [agent.profile.model, mode, effort, goal, context, tokens, cost],
+    [agent.profile.model, mode, effort, context, cost],
     [agent.profile.model, mode, context],
     [agent.profile.model, mode],
   ].map((parts) => parts.filter(Boolean).join(' · '));

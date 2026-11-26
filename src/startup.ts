@@ -3,6 +3,8 @@ import { existsSync, statSync } from 'node:fs';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import type { ToolSet } from 'ai';
 import { Agent } from './agent.js';
+import { AuditLog, removeOldAudit } from './audit.js';
+import { claudeFilesOf, claudeFolders, type ClaudeFolders } from './claude-files.js';
 import { loadAgents, parseAgentsFlag, type AgentDefinition } from './agents.js';
 import type { Approver } from './approval.js';
 import { listOption, positiveInteger, textOrFile, type CommandLine, type Options } from './cli-options.js';
@@ -17,9 +19,12 @@ import { LspHub, type LspServerConfig } from './lsp.js';
 import type { AppIO } from './main-io.js';
 import { McpHub } from './mcp.js';
 import { memoryDirFor, StandingInstructions, trustImports, type MemoryOptions } from './memory.js';
+import { ModelTiers, profileFromConfig, tierOf } from './model-tiers.js';
+import { isLocalAddress, Prices, PRICE_LIST_URL, refreshPriceList } from './prices.js';
+import { sharedListId, TaskList, taskListDir } from './tasks.js';
 import { loadSessionPlugins, pluginBinDirs, pluginLspServers, pluginOutputStyleDirs, pluginThemeDirs, type Plugin } from './plugins.js';
 import { policyPath, type Policy } from './policy.js';
-import { readProjectSettings, type ProjectSettings } from './project.js';
+import { agentGrants, readProjectSettings, type ProjectSettings } from './project.js';
 import { chooseSession } from './session-reports.js';
 import { planSandbox, sandboxWrapper } from './sandbox.js';
 import { findSession, listSessions, loadSession, removeOldSessions, type Session } from './session.js';
@@ -82,6 +87,8 @@ export interface SessionSetup {
   ide: IdeSession;
   plugins: Plugin[];
   skills: Skill[];
+  /** Claude Code's folders that are read as well. */
+  claude: ClaudeFolders;
   styles: OutputStyle[];
   style?: OutputStyle;
   standing?: StandingInstructions;
@@ -117,6 +124,12 @@ interface Configuration {
   toolsOn: boolean;
   onlyTools?: string[];
   withoutTools: string[];
+  /** Claude Code's folders that are read as well (see claude-files.ts). */
+  claude: ClaudeFolders;
+  /** The user agreed to what the project does on its own. */
+  agreed: boolean;
+  /** Hooks other than the administrator's may run: of skills and sub-agents, too. */
+  ownHooks: boolean;
 }
 
 /** The id given with --session-id, after checking that it can be one and is not taken. */
@@ -161,6 +174,9 @@ async function readConfiguration({ line: { values }, app, term, policy }: Startu
   }
   // The model may come from the settings: those of the project count here before the user agreed, as they only choose.
   const early = gatherSettings(config, cwd, sources, flagSettings, policy, false).settings;
+  // Claude Code's folders: those of a project only where the project's files are read at all.
+  const claude = claudeFolders(cwd, claudeFilesOf(early.claudeFiles), app.env, app.home);
+  if (safe) delete claude.project;
   const profile = resolveProfile(
     config,
     {
@@ -180,13 +196,15 @@ async function readConfiguration({ line: { values }, app, term, policy }: Startu
   const bins = pluginBinDirs(plugins);
   if (bins.length) app.env.PATH = [...bins, app.env.PATH ?? ''].join(delimiter);
 
-  const skills = values['disable-slash-commands'] || bare ? { skills: [], problems: [] } : loadSkills(cwd, plugins);
+  const skills = values['disable-slash-commands'] || bare ? { skills: [], problems: [] } : loadSkills(cwd, plugins, claude);
   for (const problem of skills.problems) term.log(pc.yellow(problem));
 
   // What the project brings along. Rules that forbid or ask always hold; what acts without asking needs the user's agreement.
-  const project: ProjectSettings | undefined = safe ? undefined : readProjectSettings(cwd, skills.skills);
+  // The sub-agents of the project count too: their mode, hooks and servers act on their own.
+  const projectAgents = safe ? [] : loadAgents(cwd, undefined, [], claude).agents;
+  const project: ProjectSettings | undefined = safe ? undefined : readProjectSettings(cwd, skills.skills, claude, projectAgents);
   const agreed = project?.needsAgreement ? await projectAgreement(project, cwd, term, app.columns()) : false;
-  const gathered = gatherSettings(config, cwd, sources, flagSettings, policy, agreed);
+  const gathered = gatherSettings(config, cwd, sources, flagSettings, policy, agreed, claude);
   const settings = gathered.settings;
   debug('settings', `from ${gathered.from.join(', ')}`);
 
@@ -200,7 +218,10 @@ async function readConfiguration({ line: { values }, app, term, policy }: Startu
   const toolsOn = !values['no-tools'] && profile.tools !== false && !(onlyTools && onlyTools.length === 0);
   const withoutTools = toolNames(bannedTools(values).filter((entry) => !entry.includes('(')));
   const hooks = sessionHooks({ bare, config, flagSettings, settings, policy, plugins, project, agreed, cwd });
-  return { config, profile, settings, settingSources: gathered.from, plugins, problems: [...problems, ...skills.problems], skills: skills.skills, approver, hooks, toolsOn, onlyTools, withoutTools };
+  // Where only the administrator's hooks run, or none, skills bring none either.
+  const ownHooks = !bare && !policy?.disableAllHooks && !policy?.allowManagedHooksOnly && !settings.disableAllHooks;
+  if (!ownHooks) for (const skill of skills.skills) delete skill.hooks;
+  return { config, profile, settings, settingSources: gathered.from, plugins, problems: [...problems, ...skills.problems], skills: skills.skills, approver, hooks, toolsOn, onlyTools, withoutTools, claude, agreed, ownHooks };
 }
 
 /**
@@ -265,13 +286,32 @@ function sessionSandbox(values: Options, config: Config, policy: Policy | undefi
   return { state, sandbox: undefined, sandboxFor: undefined };
 }
 
+/**
+ * A sub-agent as it may work: one of the project the user did not agree to keeps no mode that asks
+ * less, no hooks and no MCP servers of its own (see `agentGrants`); no sub-agent keeps hooks where
+ * the hooks of the user do not run.
+ */
+function withoutUnagreed(agent: AgentDefinition, agreed: boolean, ownHooks: boolean): AgentDefinition {
+  const unagreed = agent.source === 'project' && !agreed;
+  const { permissionMode, hooks, mcpServers, ...rest } = agent;
+  const kept = unagreed ? mcpServers?.filter((entry) => typeof entry === 'string') : mcpServers;
+  return {
+    ...rest,
+    ...(permissionMode && (!unagreed || !agentGrants({ permissionMode }).length) ? { permissionMode } : {}),
+    ...(hooks && ownHooks && !unagreed ? { hooks } : {}),
+    ...(kept?.length ? { mcpServers: kept } : {}),
+  };
+}
+
 /** Sub-agents the user defined, and those of --agents. One that names a profile runs on that profile, whatever BRAIN_* says. */
 function sessionSubAgents(values: Options, configuration: Configuration, cwd: string): { agents: AgentDefinition[]; problems: string[] } {
-  const { config, plugins, toolsOn } = configuration;
-  const found = toolsOn && !values.bare ? loadAgents(cwd, (name) => resolveProfile(config, { profile: name }, {}), plugins) : { agents: [], problems: [] };
+  const { config, plugins, toolsOn, claude, agreed, ownHooks } = configuration;
+  const found = toolsOn && !values.bare ? loadAgents(cwd, (name) => resolveProfile(config, { profile: name }, {}), plugins, claude) : { agents: [], problems: [] };
+  found.agents = found.agents.map((agent) => withoutUnagreed(agent, agreed, ownHooks));
   if (!values.agents) return found;
   const given = parseAgentsFlag(values.agents);
-  return { agents: [...found.agents.filter((item) => !given.agents.some((other) => other.name === item.name)), ...given.agents], problems: [...found.problems, ...given.problems] };
+  const flagged = given.agents.map((agent) => withoutUnagreed(agent, agreed, ownHooks));
+  return { agents: [...found.agents.filter((item) => !given.agents.some((other) => other.name === item.name)), ...flagged], problems: [...found.problems, ...given.problems] };
 }
 
 /** How the terminal draws attention, by the names of the setting "preferredNotifChannel" ("auto" is what it does anyway). */
@@ -282,8 +322,8 @@ const NOTIFICATION_CHANNELS = new Map<string, AttentionChannel>([
 ]);
 
 /** The output styles, the themes, vim keys and the channel for notifications. */
-function lookAndFeel(settings: Settings, plugins: Plugin[], cwd: string, term: Terminal): { styles: OutputStyle[]; style?: OutputStyle; problems: string[] } {
-  const styles = loadOutputStyles(cwd, pluginOutputStyleDirs(plugins));
+function lookAndFeel(settings: Settings, plugins: Plugin[], cwd: string, term: Terminal, claude: ClaudeFolders): { styles: OutputStyle[]; style?: OutputStyle; problems: string[] } {
+  const styles = loadOutputStyles(cwd, pluginOutputStyleDirs(plugins), claude);
   for (const problem of styles.problems) term.log(pc.yellow(problem));
   const style = findStyle(styles.styles, settings.outputStyle);
   if (settings.outputStyle && !style) term.log(pc.yellow(`There is no output style "${settings.outputStyle}"; the default one is used.`));
@@ -385,14 +425,14 @@ export async function startSession(input: StartupInput): Promise<SessionSetup | 
   if (mainAgent?.permissionMode === 'acceptEdits') approver.mode = 'edits';
   if (mainAgent?.permissionMode === 'dontAsk') approver.dontAsk = true;
 
-  const looks = lookAndFeel(settings, plugins, cwd, term);
+  const looks = lookAndFeel(settings, plugins, cwd, term, configuration.claude);
 
   // The instruction files, the rules and the notes of the model about this project.
   const bare = Boolean(values.bare);
   const memoryOn = !bare && settings.autoMemoryEnabled !== false;
   const memoryDir = memoryOn ? (settings.autoMemoryDirectory ? resolve(cwd, settings.autoMemoryDirectory) : memoryDirFor(cwd)) : undefined;
   const loadedFiles: Array<{ file: string; scope: string; reason: string }> = [];
-  const memoryOptions: MemoryOptions = { managedDir: dirname(policyPath()), memoryDir, onLoaded: (item, reason) => void loadedFiles.push({ file: item.file, scope: item.scope, reason }) };
+  const memoryOptions: MemoryOptions = { managedDir: dirname(policyPath()), memoryDir, claude: configuration.claude, onLoaded: (item, reason) => void loadedFiles.push({ file: item.file, scope: item.scope, reason }) };
   const standing = bare ? undefined : new StandingInstructions(cwd, memoryOptions);
   if (standing) await askAboutOutsideImports(standing, term);
   // The folder of the notes is made when the model first writes there.
@@ -408,8 +448,26 @@ export async function startSession(input: StartupInput): Promise<SessionSetup | 
   const appended = [values.system, textOrFile(values['append-system-prompt'], values['append-system-prompt-file'], '--append-system-prompt-file', start)].filter(Boolean).join('\n\n');
   const directories = extraDirectories(values, settings, start);
   if (memoryDir) directories.push(memoryDir);
+  // "Accept edits" changes files of the project without asking, never brain's own settings.
+  approver.limitEdits(() => [cwd, ...directories], [configDir()]);
   const effort = asEffort(values.effort ?? settings.effortLevel);
   if (values.effort && !effort && values.effort !== 'auto') throw new ConfigError(`Unknown effort "${values.effort}". Use none, minimal, low, medium, high, xhigh or max.`);
+
+  // The record of what happens: tool calls, approvals, file changes. Old days go as old conversations do.
+  const audit = settings.auditLog === false || app.env.BRAIN_AUDIT_LOG === '0' ? undefined : new AuditLog(() => ({ id: agent.sessionId, cwd: agent.cwd }));
+  removeOldAudit(settings.cleanupPeriodDays ?? 30);
+  if (audit) approver.onDecided = (request, denial, how, scope) => audit.record({ event: 'approval', kind: request.kind, subject: request.subject, allowed: denial === null, how, tool: scope?.tool });
+
+  // The models for small, medium and large work; read at each request, so /config changes them at once.
+  const tiers = new ModelTiers(() => settings.models, profileFromConfig);
+  for (const problem of tiers.problems(profile)) term.log(pc.yellow(problem));
+  // What the session costs. The price list is needed only for models that are not local; it is fetched in the background, at most once a day.
+  const prices = new Prices(config.prices);
+  const listUrl = app.env.BRAIN_PRICE_LIST_URL || PRICE_LIST_URL;
+  const inUse = [profile, ...tiers.profiles(profile).map(([, one]) => one)];
+  if (listUrl !== 'off' && config.priceList !== false && inUse.some((one) => !isLocalAddress(one.baseURL))) {
+    void refreshPriceList(fetch, listUrl).then((fresh) => fresh && prices.forget());
+  }
 
   const ide = new IdeSession({
     cwd,
@@ -457,6 +515,11 @@ export async function startSession(input: StartupInput): Promise<SessionSetup | 
     autoCompact: settings.autoCompactEnabled !== false,
     verbose: settings.verbose === true || values.verbose === true,
     fallbackModel: values['fallback-model'] ?? profile.fallbackModel,
+    tiers,
+    prices,
+    audit,
+    // Claude Code's switch for todo_write in place of the task tools is heard as well.
+    taskList: app.env.BRAIN_ENABLE_TASKS === '0' || app.env.CLAUDE_CODE_ENABLE_TASKS === '0' ? undefined : new TaskList(() => taskListDir(sharedListId(app.env) ?? agent.sessionId)),
     lsp,
     scheduler,
     onlyTools: configuration.onlyTools,
@@ -474,6 +537,12 @@ export async function startSession(input: StartupInput): Promise<SessionSetup | 
     onEvent: headless ? (event) => headless.event(event, agent.sessionId) : undefined,
   });
   if (values['fork-session'] && resume) agent.branch();
+  // A session run as a sub-agent runs on its model or profile, unless --model names another.
+  if (mainAgent && !values.model) {
+    const named = mainAgent.model && !tierOf(mainAgent.model) ? mainAgent.model : undefined;
+    if (mainAgent.target) agent.setProfile({ ...mainAgent.target, ...(named ? { model: named } : {}) });
+    else if (mainAgent.model) agent.setProfile(agent.modelNamed(mainAgent.model).profile);
+  }
   // The id the hooks for the worktree were told, or the one of --session-id.
   const newId = opened?.sessionId ?? sessionId;
   if (!resume && newId) agent.sessionId = newId;
@@ -509,6 +578,7 @@ export async function startSession(input: StartupInput): Promise<SessionSetup | 
     ide,
     plugins,
     skills,
+    claude: configuration.claude,
     styles: looks.styles,
     style: looks.style,
     standing,

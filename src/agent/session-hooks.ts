@@ -1,9 +1,9 @@
-import { generateText, type LanguageModel } from 'ai';
+import { generateText } from 'ai';
 import type { ApprovalRequest, Approver, CallScope } from '../approval.js';
 import type { Effort, ResolvedProfile } from '../config.js';
 import { mergeHooks, runHooks, type Hook, type HookConfig, type HookEvent, type HookOutcome } from '../hooks.js';
-import { createModel } from '../providers.js';
 import { sessionFile } from '../session.js';
+import type { ModelChoice, Tier } from '../model-tiers.js';
 import { pc, preview } from '../ui.js';
 import { usageOfStep, type Usage } from '../usage.js';
 import type { AgentOptions } from './options.js';
@@ -50,9 +50,11 @@ export interface HookHost {
   readonly opts: Pick<AgentOptions, 'hooks' | 'cwd' | 'approver' | 'callMcp' | 'term'>;
   /** The session; read at each use, since its id, effort, goal and profile change. */
   readonly session: HookSession;
-  readonly model: LanguageModel;
+  /** The model for work of a size, and the model a hook names (a size, or the name of a model). */
+  modelFor(tier: Tier): ModelChoice;
+  modelNamed(name: string): ModelChoice;
   readonly tasks: Pick<SubAgents, 'run'>;
-  count(usage: Usage): void;
+  count(usage: Usage, profile?: ResolvedProfile): void;
 }
 
 /** The session, as far as its hooks are told about it. */
@@ -118,13 +120,15 @@ export class SessionHooks {
   private async judge(kind: 'prompt' | 'agent', prompt: string, model: string | undefined, signal?: AbortSignal): Promise<{ ok: boolean; reason?: string }> {
     const { host } = this;
     if (kind === 'agent') return readVerdict(await host.tasks.run({ description: 'hook check', prompt: `${prompt}\n\n${VERDICT_RULES}`, type: 'explore' }, signal, 1, { live: { quiet: true } }));
+    // A quick verdict: the small model gives it, unless the hook names another.
+    const chosen = model ? host.modelNamed(model) : host.modelFor('small');
     const result = await generateText({
-      model: model ? createModel({ ...host.session.profile, model }) : host.model,
+      model: chosen.model,
       instructions: VERDICT_RULES,
       messages: [{ role: 'user', content: prompt }],
       abortSignal: signal,
     });
-    host.count(usageOfStep(result.usage));
+    host.count(usageOfStep(result.usage), chosen.profile);
     return readVerdict(result.text);
   }
 }

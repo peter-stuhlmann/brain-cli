@@ -13,7 +13,9 @@
     "node": ">=20"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && tsc -p vscode-extension/tsconfig.json",
+    "package:vscode": "npm run build && cd vscode-extension && npx --yes @vscode/vsce@4.1.1 package --allow-missing-repository",
+    "package:jetbrains": "node jetbrains-plugin/package.mjs",
     "dev": "tsc -p tsconfig.json --watch",
     "test": "npm run build && vitest run",
     "typecheck": "tsc -p tsconfig.test.json",
@@ -41,6 +43,7 @@
     "@smithy/eventstream-codec": "^4.5.2",
     "@smithy/util-utf8": "^4.5.2",
     "@types/node": "^26.6.6",
+    "@types/vscode": "1.85.0",
     "@vitest/coverage-v8": "^5.1.1",
     "@xterm/headless": "^6.0.0",
     "typescript": "^7.0.2",

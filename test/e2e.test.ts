@@ -92,7 +92,7 @@ describe('brain -p against an OpenAI-compatible server', () => {
     expect(r.stderr).toContain('2 lines');
     expect(model.requests).toHaveLength(2);
     expect(model.requests[0]!.body.tools!.map((t) => t.function.name).sort()).toEqual(
-      ['ask_user', 'cron_create', 'cron_delete', 'cron_list', 'edit_file', 'enter_plan_mode', 'enter_worktree', 'exit_plan_mode', 'exit_worktree', 'glob', 'grep', 'list_dir', 'monitor', 'notebook_edit', 'notify', 'read_file', 'schedule_wakeup', 'send_message', 'shell', 'shell_output', 'shell_stop', 'task', 'task_output', 'task_stop', 'todo_write', 'view_image', 'web_fetch', 'web_search', 'write_file'].filter((name) => name !== 'ask_user'),
+      ['ask_user', 'cron_create', 'cron_delete', 'cron_list', 'edit_file', 'enter_plan_mode', 'enter_worktree', 'exit_plan_mode', 'exit_worktree', 'glob', 'grep', 'list_dir', 'monitor', 'notebook_edit', 'notify', 'read_file', 'schedule_wakeup', 'send_message', 'shell', 'shell_output', 'shell_stop', 'task', 'task_create', 'task_get', 'task_list', 'task_output', 'task_stop', 'task_update', 'view_image', 'web_fetch', 'web_search', 'write_file'].filter((name) => name !== 'ask_user'),
     );
     expect(model.lastToolResult).toContain('1\tfirst line\n2\tsecond line');
   });

@@ -42,11 +42,13 @@ export const HOOK_EVENTS = [
   'DirectoryAdded',
   'WorktreeCreate',
   'WorktreeRemove',
+  'TaskCreated',
+  'TaskCompleted',
 ] as const;
 export type HookEvent = (typeof HOOK_EVENTS)[number];
 
 /** Events at which a hook can stop what is about to happen (exit code 2, or a decision in its answer). */
-const CAN_BLOCK = new Set<HookEvent>(['UserPromptSubmit', 'UserPromptExpansion', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'Stop', 'SubagentStop', 'PreCompact', 'PreModelSwitch', 'WorktreeCreate']);
+const CAN_BLOCK = new Set<HookEvent>(['UserPromptSubmit', 'UserPromptExpansion', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'Stop', 'SubagentStop', 'PreCompact', 'PreModelSwitch', 'WorktreeCreate', 'TaskCreated', 'TaskCompleted']);
 /** Events at which what a hook simply prints is given to the model. */
 const STDOUT_IS_CONTEXT = new Set<HookEvent>(['SessionStart', 'UserPromptSubmit', 'UserPromptExpansion', 'PostModelSwitch', 'PreCompact', 'WorktreeCreate', 'Setup']);
 /** What the matcher of a hook is compared with, per event: the name of the field in the event's details. */

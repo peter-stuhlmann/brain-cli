@@ -198,7 +198,8 @@ describe('what is written for Claude Code', () => {
     expect(permissionRule('Bash(git add:*)')).toBe('shell:git add');
     expect(permissionRule('Bash(npm run test *)')).toBe('shell:npm run test');
     expect(permissionRule('Edit')).toBe('edit');
-    expect(permissionRule('Write(src/**)')).toBe('edit');
+    expect(permissionRule('Write(src/**)')).toBeUndefined();
+    expect(permissionRule('Write(src/**)', true)).toBe('edit');
     expect(permissionRule('WebFetch(domain:Example.com)')).toBe('web:example.com');
     expect(permissionRule('WebSearch')).toBe('web');
     expect(permissionRule('mcp__github__create_issue')).toBe('mcp:github/create_issue');
@@ -473,7 +474,7 @@ describe('plugins', () => {
     expect(servers.plugin_kit_echo).toEqual({ command: 'node', args: [`${root}/server.mjs`], env: { DATA: join(configDir(), 'plugins', 'data', 'kit') } });
 
     const { agents } = loadAgents(workDir, undefined, [plugin]);
-    expect(agents).toMatchObject([{ name: 'kit:helper', source: 'plugin', tools: ['read_file', 'grep'], model: undefined }]);
+    expect(agents).toMatchObject([{ name: 'kit:helper', source: 'plugin', tools: ['read_file', 'grep'], model: 'sonnet' }]);
     expect(loadSkills(workDir, [plugin]).skills.map((skill) => skill.name)).toEqual(['kit:bye', 'kit:hello']);
   });
 

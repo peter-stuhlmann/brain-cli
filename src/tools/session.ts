@@ -1,6 +1,7 @@
-import { relative } from 'node:path';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
+import { realPath } from '../approval.js';
 import type { LspDiagnostic, LspHub, LspLocation, LspSymbol } from '../lsp.js';
 import { ToolError } from './files.js';
 
@@ -225,6 +226,9 @@ export function createSessionTools(host: SessionToolHost): ToolSet {
       execute: async ({ operation, path, line, column, query }) => {
         if (operation === 'workspace_symbols') return symbols(cwd(), await lsp.workspaceSymbols(query ?? ''));
         if (!path) throw new ToolError(`${operation} needs path.`);
+        // The server reads the file: one outside the project would reach the model without the question read_file asks.
+        const inside = relative(realPath(cwd()), realPath(resolve(cwd(), path)));
+        if (inside.startsWith('..') || isAbsolute(inside)) throw new ToolError(`${path} is outside the project; the lsp tool works on the files of the project only.`);
         if (!lsp.handles(path)) throw new ToolError(`No language server handles ${path}. The servers: ${lsp.names.join(', ')}.`);
         if (operation === 'symbols') return symbols(cwd(), await lsp.documentSymbols(path));
         if (operation === 'diagnostics') return renderProblems(await lsp.diagnostics(path), cwd());

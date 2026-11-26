@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { EFFORTS, loadConfig, saveConfig } from './config.js';
+import type { TierSettings } from './model-tiers.js';
 import { isRecord } from './values.js';
 
 /**
@@ -19,6 +20,8 @@ import { isRecord } from './values.js';
 export interface Settings {
   /** The model to use, in place of the one of the profile. */
   model?: string;
+  /** The models for small, medium and large work (see model-tiers.ts); each one left out is the model of the conversation. */
+  models?: TierSettings;
   /** How answers are written: the name of an output style. */
   outputStyle?: string;
   /** How hard the model is asked to think: none, minimal, low, medium, high, xhigh, max, or auto. */
@@ -78,6 +81,12 @@ export interface Settings {
   respectGitignore?: boolean;
   /** Offer a guess at the next message after each answer. */
   promptSuggestionEnabled?: boolean;
+  /** Keep a record of every tool call, approval and file change in ~/.brain/audit/ (default true). */
+  auditLog?: boolean;
+  /** Which of Claude Code's folders are read as well: "project" (its `.claude/`, the default), "all" (also `~/.claude/`), or "off". */
+  claudeFiles?: string;
+  /** Speech input (/voice): on or off, by holding Space or by tapping it, and whether what was said is sent at once. */
+  voice?: { enabled?: boolean; mode?: string; autoSubmit?: boolean };
   hooks?: unknown;
 }
 
@@ -172,6 +181,11 @@ export interface SettingInfo {
 
 export const SETTINGS: SettingInfo[] = [
   { key: 'model', type: 'text', description: 'the model, in place of the one of the profile', fallback: 'the profile decides' },
+  { key: 'models.small', type: 'text', description: 'the model for quick work: suggestions, /btw, checks, the explore sub-agent ("@profile" for another profile)', fallback: 'the model of the conversation' },
+  { key: 'models.medium', type: 'text', description: 'the model for summaries of the conversation and --json-schema', fallback: 'the model of the conversation' },
+  { key: 'models.large', type: 'text', description: 'the model for planning: the plan sub-agent', fallback: 'the model of the conversation' },
+  { key: 'models.image', type: 'text', description: 'the model that makes images (the create_image tool), e.g. "gpt-image-1"', fallback: 'the model of the conversation, if it makes images' },
+  { key: 'models.voice', type: 'text', description: 'the model that writes down speech (/voice), e.g. "whisper-1"', fallback: 'the model of the conversation, if it takes in audio' },
   { key: 'outputStyle', type: 'text', description: 'how answers are written (/output-style lists the styles)', fallback: 'default' },
   { key: 'effortLevel', type: 'choice', values: [...EFFORTS, 'auto'], description: 'how hard the model is asked to think', fallback: 'auto' },
   { key: 'alwaysThinkingEnabled', type: 'boolean', description: 'start with extended thinking switched on', fallback: 'false' },
@@ -182,6 +196,9 @@ export const SETTINGS: SettingInfo[] = [
   { key: 'autoCompactEnabled', type: 'boolean', description: 'summarize the conversation on its own when the context fills up', fallback: 'true' },
   { key: 'autoMemoryEnabled', type: 'boolean', description: 'the model keeps notes for itself across sessions', fallback: 'true' },
   { key: 'fileCheckpointingEnabled', type: 'boolean', description: 'keep the state of files before each message (/rewind)', fallback: 'true' },
+  { key: 'voice.enabled', type: 'boolean', description: 'speech input: Space on an empty line records (/voice)', fallback: 'false' },
+  { key: 'voice.mode', type: 'choice', values: ['hold', 'tap'], description: 'hold Space while you talk, or tap it to start and to stop', fallback: 'hold' },
+  { key: 'voice.autoSubmit', type: 'boolean', description: 'send what was said at once, instead of putting it into the input line', fallback: 'false' },
   { key: 'promptSuggestionEnabled', type: 'boolean', description: 'offer a guess at your next message after each answer', fallback: 'false' },
   { key: 'respectGitignore', type: 'boolean', description: 'leave out of the "@" completion what Git ignores', fallback: 'true' },
   { key: 'cleanupPeriodDays', type: 'number', description: 'remove saved conversations older than this many days', fallback: '30' },
@@ -191,6 +208,8 @@ export const SETTINGS: SettingInfo[] = [
   { key: 'includeCoAuthoredBy', type: 'boolean', description: 'end commit messages the model writes with the text of attribution.commit', fallback: 'true' },
   { key: 'attribution.commit', type: 'text', description: 'what the model puts at the end of commit messages it writes', fallback: 'nothing' },
   { key: 'attribution.pr', type: 'text', description: 'what the model puts at the end of pull request texts it writes', fallback: 'nothing' },
+  { key: 'auditLog', type: 'boolean', description: 'keep a record of every tool call, approval and file change in ~/.brain/audit/', fallback: 'true' },
+  { key: 'claudeFiles', type: 'choice', values: ['project', 'all', 'off'], description: "read Claude Code's .claude/ folders too: the project's, also ~/.claude/ (all), or none", fallback: 'project' },
   { key: 'agent', type: 'text', description: 'run every session as this sub-agent', fallback: 'none' },
   { key: 'apiKeyHelper', type: 'text', description: 'a command that prints the API key', fallback: 'none' },
 ];

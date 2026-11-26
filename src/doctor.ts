@@ -77,7 +77,7 @@ async function reachable(profile: ResolvedProfile, env: NodeJS.ProcessEnv): Prom
 }
 
 /** The ids of the models in the answer of `/models`: `{ "data": [{ "id": "…" }] }`. */
-function modelIds(body: unknown): string[] {
+export function modelIds(body: unknown): string[] {
   const data: unknown[] = body && typeof body === 'object' && 'data' in body && Array.isArray(body.data) ? body.data : [];
   return data.flatMap((entry) => (entry && typeof entry === 'object' && 'id' in entry && typeof entry.id === 'string' && entry.id ? [entry.id] : []));
 }

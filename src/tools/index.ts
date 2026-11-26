@@ -1,17 +1,22 @@
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { tool, type ToolSet } from 'ai';
 import { structuredPatch } from 'diff';
 import { z } from 'zod';
-import type { Approval } from '../approval.js';
-import { width } from '../text.js';
+import { isReadOnlyCommand, realPath, type Approval } from '../approval.js';
+import { repositoryRunsPrograms } from '../git-config.js';
+import { showable, width } from '../text.js';
 import { pc, theme } from '../ui.js';
 import { applyEdit, clip, globMatcher, listFiles, looksBinary, ToolError } from './files.js';
-import { imageType } from '../images.js';
+import { formatBytes, imageType } from '../images.js';
+import type { ImageMaker } from '../media.js';
 import { editNotebook, renderNotebook } from '../notebook.js';
 import { isPdf, parsePages, readPdf, renderPdf, renderPdfPages } from '../pdf.js';
 import { runShell, SHELL_NAME, type BackgroundShells, type ShellOptions } from './shell.js';
+import type { TaskList } from '../tasks.js';
+import { taskTools, type TaskHook } from './tasks.js';
 import { fetchPage, hostOf, searchWeb, type SearchConfig } from './web.js';
 
 export { DENIED } from '../approval.js';
@@ -19,6 +24,36 @@ export { DENIED } from '../approval.js';
 export interface Todo {
   content: string;
   status: 'pending' | 'in_progress' | 'completed';
+}
+
+/**
+ * The tool that makes an image from a description and saves it as a new file. Like a change of
+ * a file it is asked about; an existing file is not replaced, so going back (/rewind) only has
+ * to remove it.
+ */
+function createImageTool(ctx: ToolContext, makeImage: ImageMaker, abs: (path: string) => string, rel: (file: string) => string): ToolSet[string] {
+  return tool({
+    description:
+      'Create an image from a description and save it as a new file, e.g. a logo, an icon or an illustration. Describe it fully: subject, style, colours, background. ' +
+      'The file must not exist yet; its name should end in .png.',
+    inputSchema: z.object({
+      prompt: z.string().describe('What the image shows, in detail'),
+      path: z.string().describe('Where to save it: a new file, e.g. assets/logo.png'),
+      size: z.string().regex(/^\d+x\d+$/).optional().describe('Width x height in pixels, e.g. 1024x1024, if the model offers sizes'),
+    }),
+    execute: async ({ prompt, path, size }, { abortSignal }) => {
+      const file = abs(path);
+      if (existsSync(file)) throw new ToolError(`${rel(file)} exists already. Choose a new path; an existing file is not replaced.`);
+      const denial = await ctx.approver.request({ kind: 'edit', subject: file, details: `A new image, ${rel(file)}:\n${showable(prompt)}`, showAlways: true });
+      if (denial) return denial;
+      ctx.busy?.('Creating the image');
+      const image = await makeImage(prompt, size as `${number}x${number}` | undefined, abortSignal);
+      ctx.backup(file, null);
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, image.data);
+      return `Created ${rel(file)} (${image.mediaType}, ${formatBytes(image.data.length)}).`;
+    },
+  });
 }
 
 export interface ToolContext {
@@ -34,11 +69,15 @@ export interface ToolContext {
   /** Called with a file's content before it is changed (null if it did not exist), for undo. */
   backup: (file: string, before: string | null) => void;
   background: BackgroundShells;
-  /** Called when the model updates its task list. Without it there is no task list (sub-agents keep none). */
+  /** Called when the model updates its task list (todo_write). Without it, and without `tasks`, there is no task list. */
   todos?: (items: Todo[]) => void;
+  /** The task list of the session and the hooks for it: then the model has task_create, task_update, task_get and task_list instead of todo_write. */
+  tasks?: { list: TaskList; hook: TaskHook };
   search?: SearchConfig;
   /** Passes an image to the model with the next message. Returns what to tell the model. */
   showImage?: (file: string, shownAs: string) => Promise<string>;
+  /** Makes an image from a description; without it there is no create_image tool (see media.ts). */
+  makeImage?: ImageMaker;
   /** Set when shell commands run inside an operating system sandbox. */
   sandbox?: { wrap: NonNullable<ShellOptions['wrap']>; network: boolean };
   /**
@@ -62,6 +101,8 @@ export interface ToolContext {
   afterChange?: (file: string) => Promise<string | undefined>;
   /** Turns pages of a PDF without text into images in `dir`; by default with pdftoppm, see `renderPdfPages`. */
   pdfImages?: (file: string, pages: number[], dir: string) => Promise<string[] | undefined>;
+  /** Whether the repository's config names programs that reading Git commands start; see git-config.ts. */
+  repositoryRunsPrograms?: (cwd: string) => boolean;
 }
 
 /** Appended to a sandboxed command that failed, so the model knows what may be the cause. */
@@ -92,7 +133,8 @@ export function renderDiff(before: string, after: string, columns = terminalColu
     let newNo = hunk.newStart;
     for (const line of hunk.lines) {
       const kind = line[0];
-      const text = line.slice(1).replace(/\r$/, '').replace(/\t/g, '  ');
+      // The lines are the model's: what they hold is shown, not obeyed, so a line cannot hide another.
+      const text = showable(line.slice(1).replace(/\r$/, '')).replace(/\t/g, '  ');
       const number = (n: number) => String(n).padStart(numberWidth);
       if (kind === '+') {
         rows.push({ kind, text: `${number(newNo++)} + ${text}` });
@@ -193,11 +235,13 @@ export function createTools(ctx: ToolContext): ToolSet {
    * Returns the denial text, or null when the path may be read.
    */
   async function mayRead(path: string, isFolder: boolean): Promise<string | null> {
+    // Where the file really is: a link in the project can point at a key anywhere on the disk.
+    const real = realPath(path);
     for (const dir of [ctx.cwd, ...(ctx.directories?.() ?? [])]) {
-      const inside = relative(dir, path);
+      const inside = relative(realPath(dir), real);
       if (!inside.startsWith('..') && !isAbsolute(inside)) return null;
     }
-    return ctx.approver.request({ kind: 'read', subject: isFolder ? path : dirname(path) });
+    return ctx.approver.request({ kind: 'read', subject: isFolder ? real : dirname(real) });
   }
 
   /**
@@ -245,7 +289,7 @@ export function createTools(ctx: ToolContext): ToolSet {
         const file = abs(path);
         const denial = await mayRead(file, false);
         if (denial) return denial;
-        if (imageType(file) && ctx.showImage) return `${rel(file)} is an image. Use view_image to look at it.`;
+        if (imageType(file)) return ctx.showImage ? `${rel(file)} is an image. Use view_image to look at it.` : `${rel(file)} is an image, and the model in use cannot look at images.`;
         if (isPdf(file)) return readPdfFile(file, rel(file), pages, ctx);
         if (file.toLowerCase().endsWith('.ipynb')) {
           // A notebook is shown as its cells with their outputs, not as JSON.
@@ -381,6 +425,8 @@ export function createTools(ctx: ToolContext): ToolSet {
       },
     }),
 
+    ...(ctx.makeImage ? { create_image: createImageTool(ctx, ctx.makeImage, abs, rel) } : {}),
+
     edit_file: tool({
       description:
         'Replace an exact piece of text in a file. old_string must match the file exactly (including indentation) and be unique unless replace_all is set. The file must have been read first.',
@@ -440,9 +486,12 @@ export function createTools(ctx: ToolContext): ToolSet {
         const sandbox = ctx.sandbox && !('unsandboxed' in input && input.unsandboxed) ? ctx.sandbox : undefined;
         const sandboxed = sandbox !== undefined;
         // The call's headline already shows a short command; print it in full only when it was cut off.
-        const cutOff = command.includes('\n') || command.length > terminalColumns() - 12;
-        const details = cutOff ? `  ${pc.dim('$')} ${command.split('\n').join('\n    ')}` : undefined;
-        const denial = await ctx.approver.request({ kind: 'shell', details, subject: command, sandboxed });
+        // A command with characters that are not plain text is shown in full as well: they could hide part of it.
+        const cutOff = command.includes('\n') || command.length > terminalColumns() - 12 || showable(command) !== command;
+        const details = cutOff ? `  ${pc.dim('$')} ${showable(command).split('\n').join('\n    ')}` : undefined;
+        // A reading command of Git is no such thing in a repository whose config names programs for it to start.
+        const repositoryPrograms = /^\s*git\s/i.test(command) && isReadOnlyCommand(command) && (ctx.repositoryRunsPrograms ?? repositoryRunsPrograms)(ctx.cwd);
+        const denial = await ctx.approver.request({ kind: 'shell', details, subject: command, sandboxed, ...(repositoryPrograms ? { notReadOnly: true } : {}) });
         if (denial) return denial;
         const options: ShellOptions = sandbox ? { wrap: sandbox.wrap } : {};
         if (background) {
@@ -506,7 +555,8 @@ export function createTools(ctx: ToolContext): ToolSet {
       execute: async ({ id }) => (ctx.background.stop(id) ? `Stopped ${id}.` : `There is no background command "${id}".`),
     }),
 
-    ...(keepTodos
+    ...(ctx.tasks ? taskTools(ctx.tasks.list, ctx.tasks.hook) : {}),
+    ...(keepTodos && !ctx.tasks
       ? {
           todo_write: tool({
             description:
@@ -535,6 +585,7 @@ export function createTools(ctx: ToolContext): ToolSet {
         if (denial) return denial;
         ctx.busy?.('Fetching');
         const page = await fetchPage(url, abortSignal);
+        if (page.redirect) return `${page.url} redirects to ${page.redirect}, on another host. To read it, call web_fetch with that URL.`;
         const from = start ?? 0;
         const PIECE = 30_000;
         const piece = page.text.slice(from, from + PIECE);
@@ -564,4 +615,4 @@ export function createTools(ctx: ToolContext): ToolSet {
 }
 
 /** The tools that change nothing; the only ones offered when tools are otherwise off. */
-export const READ_ONLY_TOOLS = ['read_file', 'list_dir', 'glob', 'grep', 'web_fetch', 'web_search', 'todo_write', 'shell_output'];
+export const READ_ONLY_TOOLS = ['read_file', 'list_dir', 'glob', 'grep', 'web_fetch', 'web_search', 'todo_write', 'task_create', 'task_update', 'task_get', 'task_list', 'shell_output'];

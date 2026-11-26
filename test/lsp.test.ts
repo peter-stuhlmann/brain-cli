@@ -722,7 +722,7 @@ describe('language servers: the text of files and its problems', () => {
   });
 
   it('leaves out a byte order mark, which is not part of the text', async () => {
-    write('bom.ts', '﻿const a = 1;\n');
+    write('bom.ts', '\uFEFFconst a = 1;\n');
     const lsp = hub({ ts: server('ts') });
     await lsp.documentSymbols('bom.ts');
     expect(events('ts', 'didOpen')[0]?.text).toBe('const a = 1;\n');

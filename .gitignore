@@ -5,3 +5,10 @@ dist/
 .vitest/
 .playwright-mcp/
 coverage/
+vscode-extension/out/
+*.vsix
+.gradle/
+.kotlin/
+jetbrains-plugin/build/
+jetbrains-plugin/.intellijPlatform/
+jetbrains-plugin/*.zip

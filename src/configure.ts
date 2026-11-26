@@ -1,4 +1,7 @@
-import { ConfigError, configPath, loadConfig, PROVIDERS, saveConfig, type Profile, type ProviderId } from './config.js';
+import { probeModel, type ProbeResult } from './capabilities.js';
+import { currentKeychain, dropFromKeychain, keepInKeychain, KEYCHAIN_PREFIX, useKeychain, type Keychain } from './keychain.js';
+import { ConfigError, configPath, loadConfig, PROVIDERS, saveConfig, type Config, type Profile, type ProviderId } from './config.js';
+import type { Role, TierSettings } from './model-tiers.js';
 import { pc, type Choice, type Terminal } from './ui.js';
 
 /** `brain config`: lists the profiles of the config file, and makes new ones with a few questions. */
@@ -30,12 +33,16 @@ export interface ConfigureOptions {
   env?: NodeJS.ProcessEnv;
   /** Prints the answer of `brain config path`: to standard output by default, so scripts can use it. */
   print?: (line: string) => void;
+  /** Finds out what a model can do; `probeModel` by default. */
+  probe?: (profile: Profile, signal: AbortSignal) => Promise<ProbeResult>;
+  /** The keychain keys are kept in; the system's by default, null for none. */
+  keychain?: Keychain | null;
 }
 
-/** Shows a key without giving it away: a reference to a variable as it is, a key by its first and last characters. */
+/** Shows a key without giving it away: a reference to a variable or to the keychain as it is, a key by its first and last characters. */
 function maskKey(key: string | undefined): string {
   if (!key) return '-';
-  if (key.startsWith('env:')) return key;
+  if (key.startsWith('env:') || key.startsWith(KEYCHAIN_PREFIX)) return key;
   return key.length > 8 ? `${key.slice(0, 4)}…${key.slice(-2)}` : '****';
 }
 
@@ -108,20 +115,27 @@ async function askEndpoint(ask: Questions, provider: ProviderId, env: NodeJS.Pro
   return { baseURL: await ask.optional('Base URL (empty = official endpoint)') };
 }
 
-/** How the provider is signed in to: a key in a variable or in the file, AWS credentials, or nothing. */
-async function askKey(ask: Questions, provider: ProviderId, term: ConfigureTerminal, env: NodeJS.ProcessEnv): Promise<Partial<Profile>> {
+/**
+ * How the provider is signed in to: a key in a variable, in the keychain of the system, or in the
+ * file, AWS credentials, or nothing. A key for the keychain comes back as `secret`: it is filed
+ * there under the name of the profile once that is known.
+ */
+async function askKey(ask: Questions, provider: ProviderId, term: ConfigureTerminal, env: NodeJS.ProcessEnv, keychain: Keychain | undefined): Promise<Partial<Profile> & { secret?: string }> {
   const bedrock = provider === 'bedrock';
-  const source = await ask.choose<'env' | 'paste' | 'none'>(
-    bedrock ? 'Sign-in' : 'API key',
-    [
-      { label: bedrock ? 'Bedrock API key in an environment variable' : 'Environment variable', hint: 'the config stores only the variable name', value: 'env' },
-      { label: bedrock ? 'Enter a Bedrock API key' : 'Enter the key', hint: 'stored in the config file', value: 'paste' },
-      bedrock
-        ? { label: 'AWS credentials', hint: 'environment variables, a profile in ~/.aws, or "aws sso login"', value: 'none' }
-        : { label: 'No key', hint: 'for example a local server', value: 'none' },
-    ],
-    provider === 'openai-compatible' || bedrock ? 2 : 0,
-  );
+  const what = bedrock ? 'a Bedrock API key' : 'the key';
+  const choices: Array<Choice<'env' | 'keychain' | 'paste' | 'none'>> = [
+    { label: bedrock ? 'Bedrock API key in an environment variable' : 'Environment variable', hint: 'the config stores only the variable name', value: 'env' },
+    ...(keychain ? [{ label: `Enter ${what}, kept in the keychain`, hint: `safe in ${keychain.label}, not in the config file`, value: 'keychain' as const }] : []),
+    { label: `Enter ${what}`, hint: 'stored in the config file', value: 'paste' },
+    bedrock
+      ? { label: 'AWS credentials', hint: 'environment variables, a profile in ~/.aws, or "aws sso login"', value: 'none' }
+      : { label: 'No key', hint: 'for example a local server', value: 'none' },
+  ];
+  const source = await ask.choose(bedrock ? 'Sign-in' : 'API key', choices, provider === 'openai-compatible' || bedrock ? choices.length - 1 : 0);
+  if (source === 'keychain') {
+    const secret = await ask.required('API key');
+    return { apiKey: secret, secret };
+  }
   if (source === 'paste') return { apiKey: await ask.required('API key') };
   if (source === 'none') return bedrock ? { awsProfile: await ask.optional('AWS profile name (empty = the default one)') } : {};
   let variable = '';
@@ -132,8 +146,65 @@ async function askKey(ask: Questions, provider: ProviderId, term: ConfigureTermi
 
 const MODEL_LABEL: Partial<Record<ProviderId, string>> = { azure: 'Deployment name', bedrock: 'Model or inference profile ID' };
 
-/** Puts the profile together, question by question, and saves it. */
-async function addProfile(term: ConfigureTerminal, env: NodeJS.ProcessEnv): Promise<void> {
+/** A check of what a model can do, started in the background: what it found, or why it could not look. */
+type Checking = Promise<ProbeResult | string>;
+
+/** Starts the check; Ctrl+C stops it along with the question on screen. */
+function startCheck(term: ConfigureTerminal, profile: Profile, options: Required<Pick<ConfigureOptions, 'probe'>>): Checking {
+  const stop = new AbortController();
+  term.onInterrupt = () => {
+    stop.abort();
+    term.cancelQuestion();
+  };
+  return options.probe(profile, stop.signal).catch((err: unknown) => (err instanceof Error ? err.message.split('\n')[0]! : String(err)));
+}
+
+const answerOf = (value: boolean | undefined) => (value === undefined ? pc.yellow('not found out') : value ? 'yes' : 'no');
+const shownSetting = (value: NonNullable<TierSettings[Role]>) => (typeof value === 'string' ? value : JSON.stringify(value));
+
+/**
+ * The model for images or for speech: the model itself when it can, the one the settings name, or
+ * one the endpoint offers, if the user wants it. Otherwise it says how to set one.
+ */
+async function offerModel(term: ConfigureTerminal, ask: Questions, models: TierSettings, role: 'image' | 'voice', itself: boolean | undefined, found: string[], profile: string): Promise<void> {
+  const label = role === 'image' ? 'Creating images' : 'Speech input   ';
+  if (itself) return term.log(`  ${label}  yes, the model does it itself`);
+  const set = models[role];
+  if (set) return term.log(`  ${label}  with ${shownSetting(set)}`);
+  const [first] = found;
+  if (first && (await ask.yesNo(`The endpoint offers ${first} for ${role === 'image' ? 'creating images' : 'speech input'}. Use it?`, true))) {
+    models[role] = `@${profile} ${first}`;
+    return term.log(`  ${label}  with ${first}`);
+  }
+  const example = role === 'image' ? 'an image model such as gpt-image-1' : 'a speech-to-text model such as whisper-1';
+  term.log(`  ${label}  ${pc.yellow('no model for it')}${pc.dim(` · set one with /config models.${role} <model> (${example}; "@profile model" for one of another profile)`)}`);
+}
+
+/** Says what the check found, keeps it in the profile, and offers models of the endpoint for images and speech. */
+async function takeCheck(term: ConfigureTerminal, ask: Questions, config: Config, name: string, found: ProbeResult | string): Promise<void> {
+  const profile = config.profiles[name]!;
+  if (typeof found === 'string') {
+    term.log(pc.yellow(`\nWhat ${profile.model} can do could not be found out: ${found}`));
+    term.log(pc.dim(`Check again later with: brain config check ${name}`));
+    return;
+  }
+  const can = found.capabilities;
+  profile.capabilities = { ...profile.capabilities, [profile.model]: can };
+  // A model that cannot call tools is used as a plain chat; one that was not found out keeps them.
+  if (can.tools === false) profile.tools = false;
+  else delete profile.tools;
+  term.log(pc.bold(`\nWhat ${profile.model} can do`));
+  term.log(`  Tool calls       ${answerOf(can.tools)}${can.tools === false ? pc.dim(' · a plain chat, without file and shell tools') : ''}`);
+  const images = can.images === true ? ' · images can be pasted (Ctrl+V) and read' : can.images === false ? ' · a pasted image is refused, with a note' : '';
+  term.log(`  Reading images   ${answerOf(can.images)}${pc.dim(images)}`);
+  const models: TierSettings = { ...config.models };
+  await offerModel(term, ask, models, 'image', can.imageOutput, found.imageModels, name);
+  await offerModel(term, ask, models, 'voice', can.audio, found.voiceModels, name);
+  if (Object.keys(models).length) config.models = models;
+}
+
+/** Puts the profile together, question by question, and saves it. What the model can do is checked meanwhile. */
+async function addProfile(term: ConfigureTerminal, env: NodeJS.ProcessEnv, options: Required<Pick<ConfigureOptions, 'probe'>> & { keychain: Keychain | undefined }): Promise<void> {
   if (!term.interactive) throw new ConfigError(`\`brain config\` needs a terminal. You can also edit ${configPath()} directly.`);
   term.open();
   term.onInterrupt = () => term.cancelQuestion();
@@ -147,23 +218,54 @@ async function addProfile(term: ConfigureTerminal, env: NodeJS.ProcessEnv): Prom
   );
   const endpoint = await askEndpoint(ask, provider, env);
   const model = await ask.required(MODEL_LABEL[provider] ?? 'Model');
-  const key = await askKey(ask, provider, term, env);
-  const tools = await ask.choose('Tool calls', [
-    { label: 'Yes', hint: 'the model can use file and shell tools (agent)', value: true },
-    { label: 'No', hint: 'plain chat, for models without tool support', value: false },
-  ]);
-  const profile: Profile = { provider, model, ...endpoint, ...key, ...(tools ? {} : { tools: false }) };
+  const { secret, ...key } = await askKey(ask, provider, term, env, options.keychain);
+  const profile: Profile = { provider, model, ...endpoint, ...key };
+  // What the model can do is found out while the last questions are asked.
+  const checking = startCheck(term, profile, options);
 
   const suggested = provider === 'openai-compatible' ? 'local' : provider;
   const name = await ask.required('Profile name', config.profiles[suggested] ? '' : suggested);
   if (config.profiles[name] && !(await ask.yesNo(`Profile "${name}" exists. Overwrite?`, false))) throw new ConfigError('Cancelled.');
 
-  config.profiles[name] = profile;
+  // The check has the key already; the config gets only where it is kept.
+  config.profiles[name] = secret ? { ...profile, apiKey: keepInKeychain(name, secret) } : profile;
   const first = Object.keys(config.profiles).length === 1;
   if (first || (await ask.yesNo('Use as default profile?', !config.default || config.default === name))) config.default = name;
+  term.log(pc.dim(`\nChecking what ${model} can do…`));
+  await takeCheck(term, ask, config, name, await checking);
   saveConfig(config);
   term.log(pc.green(`\nSaved "${name}" to ${configPath()}`));
   term.log(`Start with: ${pc.bold(config.default === name ? 'brain' : `brain --profile ${name}`)}`);
+}
+
+/** `brain config check [name]`: finds out again what the model of a profile (the default one) can do. */
+async function checkProfile(name: string | undefined, term: ConfigureTerminal, options: Required<Pick<ConfigureOptions, 'probe'>>): Promise<void> {
+  const config = loadConfig();
+  const chosen = name ?? config.default;
+  const profile = chosen ? config.profiles[chosen] : undefined;
+  if (!chosen || !profile) throw new ConfigError(`Usage: brain config check [profile]. Unknown profile "${chosen ?? ''}".`);
+  if (!term.interactive) throw new ConfigError('`brain config check` needs a terminal.');
+  term.open();
+  term.log(pc.dim(`Checking what ${profile.model} can do…`));
+  await takeCheck(term, new Questions(term), config, chosen, await startCheck(term, profile, options));
+  saveConfig(config);
+}
+
+/**
+ * `brain config keychain`: moves the keys written into the config file into the keychain of the
+ * system, each under the name of its profile; the file keeps only where they are.
+ */
+function moveKeysToKeychain(term: ConfigureTerminal, keychain: Keychain | undefined): void {
+  if (!keychain) throw new ConfigError('This system has no keychain brain can use. On Linux, install libsecret-tools (secret-tool) and use a desktop with a keyring.');
+  const config = loadConfig();
+  const plain = Object.entries(config.profiles).filter(([, profile]) => profile.apiKey && !profile.apiKey.startsWith('env:') && !profile.apiKey.startsWith(KEYCHAIN_PREFIX));
+  if (!plain.length) return term.log('No key is written into the config file; nothing to move.');
+  for (const [name, profile] of plain) {
+    profile.apiKey = keepInKeychain(name, profile.apiKey!);
+    term.log(`Moved the key of "${name}" into ${keychain.label}.`);
+  }
+  saveConfig(config);
+  term.log(pc.dim(`The config file keeps only where they are: ${configPath()}`));
 }
 
 /** `brain config default <name>` and `brain config remove <name>`. */
@@ -172,6 +274,9 @@ function changeProfile(action: 'default' | 'remove', name: string | undefined, t
   if (!name || !config.profiles[name]) throw new ConfigError(`Usage: brain config ${action} <profile>. Unknown profile "${name ?? ''}".`);
   if (action === 'default') config.default = name;
   else {
+    // A key the profile kept in the keychain goes with it.
+    const key = config.profiles[name].apiKey;
+    if (key?.startsWith(KEYCHAIN_PREFIX)) dropFromKeychain(key.slice(KEYCHAIN_PREFIX.length));
     delete config.profiles[name];
     if (config.default === name) config.default = Object.keys(config.profiles)[0];
   }
@@ -182,10 +287,17 @@ function changeProfile(action: 'default' | 'remove', name: string | undefined, t
 /** `brain config [add|list|path|default <name>|remove <name>]` */
 export async function runConfigCommand(args: string[], term: ConfigureTerminal, options: ConfigureOptions = {}): Promise<void> {
   const { env = process.env, print = (line) => void process.stdout.write(`${line}\n`) } = options;
+  const probe = options.probe ?? ((profile, signal) => probeModel(profile, { signal, env }));
+  if (options.keychain !== undefined) useKeychain(options.keychain);
+  const keychain = currentKeychain();
   const [action = 'add', name] = args;
   switch (action) {
     case 'add':
-      return addProfile(term, env);
+      return addProfile(term, env, { probe, keychain });
+    case 'check':
+      return checkProfile(name, term, { probe });
+    case 'keychain':
+      return moveKeysToKeychain(term, keychain);
     case 'list':
       return listProfiles(term);
     case 'path':
@@ -194,6 +306,6 @@ export async function runConfigCommand(args: string[], term: ConfigureTerminal, 
     case 'remove':
       return changeProfile(action, name, term);
     default:
-      throw new ConfigError(`Unknown config action "${action}". Use: add, list, path, default <name>, remove <name>.`);
+      throw new ConfigError(`Unknown config action "${action}". Use: add, list, path, check [name], keychain, default <name>, remove <name>.`);
   }
 }

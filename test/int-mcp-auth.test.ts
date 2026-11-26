@@ -121,6 +121,13 @@ describe('opening the sign-in page', () => {
     expect(started).toEqual([['open', ['https://x']]]);
   });
 
+  it('hands nothing but a web address to the system', () => {
+    const started: string[] = [];
+    for (const url of ['file://attacker/share/payload.exe', 'search-ms:query=x', 'C:\\Windows\\System32\\calc.exe']) openInBrowser(url, 'win32', (command) => void started.push(command));
+    openInBrowser('HTTP://127.0.0.1/a', 'win32', (command) => void started.push(command));
+    expect(started).toEqual(['rundll32']);
+  });
+
   it('ignores a program that cannot be started: the page is printed as well', () => {
     // The failure to start comes later, as an error event that is ignored.
     expect(() => launchDetached('this-program-does-not-exist-anywhere', ['x'])).not.toThrow();

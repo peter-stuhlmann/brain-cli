@@ -4,7 +4,7 @@ import type { Effort } from '../config.js';
 import { withContext } from '../context.js';
 import type { HookConfig, HookEvent, HookOutcome } from '../hooks.js';
 import { attachMentions, describeAttachment, type Attachment, type PastedImage } from '../mentions.js';
-import { createModel } from '../providers.js';
+import type { ModelChoice } from '../model-tiers.js';
 import type { Checkpoint } from '../session.js';
 import type { Skill } from '../skills.js';
 import { GLYPH, pc, preview } from '../ui.js';
@@ -35,11 +35,18 @@ export interface SendOptions {
   grant?: string[];
   automatic?: boolean;
   skill?: Skill;
+  /**
+   * The user did not type the text (the output of a command, a skill, a scheduled prompt): what it
+   * mentions with "@" is attached only from the project, as the model may read there without asking.
+   */
+  untyped?: boolean;
 }
 
 /** The session, as far as a turn reads and changes it. */
 export interface TurnSession extends StreamSession {
   checkpoints: Checkpoint[];
+  /** False when the model cannot read images: images of a message are then left out. */
+  readonly seesImages: boolean;
   readonly reasoning: Effort | undefined;
   hook(event: HookEvent, details: Record<string, unknown>, signal?: AbortSignal): Promise<HookOutcome>;
   /** Share of the context window the conversation takes, 0 to 1. */
@@ -53,6 +60,8 @@ export interface TurnSession extends StreamSession {
 export interface TurnHost extends StreamHost {
   readonly opts: StreamHost['opts'] & Pick<AgentOptions, 'approver' | 'cwd' | 'resources' | 'extraContext' | 'checkpointing' | 'autoCompact' | 'deferToolsAbove'>;
   readonly session: TurnSession;
+  /** The model a skill names: a size, or the name of a model. */
+  modelNamed(name: string): ModelChoice;
   /** Files the model has read, with their modification time then. */
   readonly seen: Map<string, number>;
   /** MCP tools the model found with tool_search; only these of them are offered while there are very many. */
@@ -92,7 +101,7 @@ export class SessionTurns {
   /** What a skill in use sets for the running turn: hooks, model, effort, and tools that are not offered. */
   useSkill(skill: Skill): void {
     if (skill.hooks) this.host.hooks.turnHooks.push(skill.hooks);
-    this.skill = withSkill(skill, this.skill, (model) => createModel({ ...this.host.session.profile, model }), this.host.model);
+    this.skill = withSkill(skill, this.skill, (model) => this.host.modelNamed(model), { model: this.host.model, profile: this.host.session.profile });
   }
 
   /** Stops the running turn because a hook asked for it. */
@@ -157,7 +166,7 @@ export class SessionTurns {
     if (!options.automatic && !(await this.accepted(text, signal))) return 'error';
     if (opts.autoCompact !== false && session.contextShare() >= SUMMARIZE_AT) await session.compact(signal, undefined, 'auto');
     if (signal.aborted) return 'aborted';
-    const composed = options.automatic ? this.report(text) : await this.compose(text, options.images, this.host.takeNotes());
+    const composed = options.automatic ? this.report(text) : await this.compose(text, options.images, this.host.takeNotes(), options.untyped);
     this.showAttachments(composed);
     this.recordChangesFor(text, options.automatic);
     const outcome = await this.untilStopHooksAgree(await this.attempt(composed.message, signal), signal);
@@ -226,9 +235,15 @@ export class SessionTurns {
   }
 
   /** Builds the message for the model: the text with its context, plus what it mentions and images. */
-  private async compose(text: string, images: PastedImage[] = [], notes: string[] = []): Promise<ComposedMessage> {
+  private async compose(text: string, images: PastedImage[] = [], notes: string[] = [], untyped = false): Promise<ComposedMessage> {
     const { opts, seen } = this.host;
-    const mentioned = await attachMentions(text, opts.cwd, seen, images, opts.resources);
+    const mentioned = await attachMentions(text, opts.cwd, seen, images, opts.resources, untyped);
+    // A model that cannot read images is sent none; the user is told under the message.
+    if (!this.host.session.seesImages && mentioned.images.length) {
+      const { model } = this.host.session.profile;
+      for (const image of mentioned.images.splice(0)) mentioned.problems.push(`${image.path} was not sent: the model ${model} cannot read images.`);
+      mentioned.attached = mentioned.attached.filter((item) => item.kind !== 'image');
+    }
     const body = withContext(mentioned.text, { plan: opts.approver.mode === 'plan', notes: [...notes, ...(opts.extraContext?.() ?? [])] });
     const message: UserModelMessage = mentioned.images.length
       ? { role: 'user', content: [{ type: 'text', text: body }, ...mentioned.images.map((image) => ({ type: 'file' as const, data: image.data, mediaType: image.mediaType }))] }
@@ -253,6 +268,7 @@ export class SessionTurns {
     const offered = Object.keys(tools ?? {}).filter((name) => !banned.has(name) && (!deferring || !name.startsWith('mcp__') || this.host.found.has(name)));
     return {
       ...(skill?.model ? { model: skill.model } : {}),
+      ...(skill?.chosen ? { profile: skill.chosen.profile } : {}),
       ...(banned.size || deferring ? { activeTools: offered } : {}),
     };
   }

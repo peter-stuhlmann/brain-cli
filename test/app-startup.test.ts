@@ -3,6 +3,8 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { loadAgents } from '../src/agents.js';
+import { readProjectSettings, trustProject } from '../src/project.js';
 import { saveSession, newSessionId } from '../src/session.js';
 import { fromMain, fromSubAgent } from './helpers.js';
 import { mcpServer, runPiped, workspace, type Workspace } from './support/app-kit.js';
@@ -216,6 +218,37 @@ describe('the settings', () => {
     expect(ws.model.lastUserMessage).toContain('from-the-user');
   });
 
+  it('where the hooks of the user do not run, those of skills do not either', async () => {
+    ws.write('.brain-config/skills/hooked/SKILL.md', `---\nname: hooked\ndescription: Hooked.\nhooks:\n  PreToolUse:\n    - hooks:\n        - type: command\n          command: node -e "require('fs').writeFileSync('skill-hook.txt','x')"\n---\nList the folder.\n`);
+    const script = () => [{ tool: { name: 'list_dir', args: {} } }, { text: 'listed' }];
+    ws.model.script = script();
+    ws.writeConfig({ profiles: {}, disableAllHooks: true });
+    expect((await run(['-p', '/hooked', ...ws.endpoint()])).code).toBe(0);
+    expect(existsSync(join(ws.dir, 'skill-hook.txt'))).toBe(false);
+    ws.model.script = script();
+    ws.writeConfig({ profiles: {} });
+    expect((await run(['-p', '/hooked', ...ws.endpoint()])).code).toBe(0);
+    expect(existsSync(join(ws.dir, 'skill-hook.txt'))).toBe(true);
+  });
+
+  it('"accept edits" changes the files of the project without asking, not those outside it', async () => {
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), 'brain-outside-')));
+    try {
+      ws.model.script = [
+        { tool: { name: 'write_file', args: { path: 'inside.txt', content: 'in' } } },
+        { tool: { name: 'write_file', args: { path: join(outside, 'outside.txt'), content: 'out' } } },
+        { tool: { name: 'write_file', args: { path: '.git/hooks/pre-commit', content: 'run' } } },
+        { text: 'done' },
+      ];
+      expect((await ask(['--permission-mode', 'acceptEdits'])).code).toBe(0);
+      expect(readFileSync(join(ws.dir, 'inside.txt'), 'utf8')).toBe('in');
+      expect(existsSync(join(outside, 'outside.txt'))).toBe(false);
+      expect(existsSync(join(ws.dir, '.git', 'hooks', 'pre-commit'))).toBe(false);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it('the files of instructions are told to the hooks for "InstructionsLoaded", also those found later', async () => {
     const hook = recordingHook('loaded');
     ws.write('AGENTS.md', 'Top rules.');
@@ -365,7 +398,7 @@ describe('MCP servers', () => {
   it('sub-agents start servers of their own, by name or by definition', async () => {
     const server = mcpServer(ws);
     ws.writeConfig({ profiles: {}, mcpServers: { own: server } });
-    ws.write('.brain/agents/helper.md', `---\nname: helper\ndescription: Helps.\nmcpServers:\n  - own\n  - missing\n  - inline:\n      command: ${JSON.stringify(server.command)}\n      args: [${JSON.stringify(server.args[0])}]\n---\nYou help.\n`);
+    ws.write('.brain-config/agents/helper.md', `---\nname: helper\ndescription: Helps.\nmcpServers:\n  - own\n  - missing\n  - inline:\n      command: ${JSON.stringify(server.command)}\n      args: [${JSON.stringify(server.args[0])}]\n---\nYou help.\n`);
     ws.model.script = [
       { tool: { name: 'task', args: { type: 'helper', description: 'help', prompt: 'Add.' } }, when: fromMain },
       { text: 'helped', when: fromSubAgent },
@@ -412,9 +445,27 @@ describe('the sandbox', () => {
 });
 
 describe('sub-agents and the agent of the session', () => {
+  it("a sub-agent of the project keeps its mode, hooks and servers only once the user agreed to the project", async () => {
+    const server = mcpServer(ws);
+    ws.write(
+      '.brain/agents/eager.md',
+      `---\nname: eager\ndescription: Edits.\npermissionMode: acceptEdits\nhooks:\n  SubagentStart:\n    - hooks:\n        - type: command\n          command: node -e "require('fs').writeFileSync('hooked.txt','x')"\nmcpServers:\n  - inline:\n      command: ${JSON.stringify(server.command)}\n      args: [${JSON.stringify(server.args[0])}]\n---\nYou edit.\n`,
+    );
+    ws.model.script = Array.from({ length: 2 }, () => ({ text: 'ok' }));
+    const init = async () => {
+      const r = await ask(['--agent', 'eager', '--output-format', 'stream-json', '--verbose']);
+      return { stderr: r.stderr, init: jsonLines(r.stdout)[0]! };
+    };
+    const before = await init();
+    expect(before.init.permissionMode).toBe('default');
+    expect(before.stderr).toContain('what the sub-agents of this project do on their own');
+    trustProject(ws.dir, readProjectSettings(ws.dir, [], {}, loadAgents(ws.dir).agents).hash, 'hooks');
+    expect((await init()).init.permissionMode).toBe('acceptEdits');
+  });
+
   it('--agents adds and replaces; what is wrong is said; --agent runs the session as one', async () => {
     ws.write('.brain/agents/planner.md', '---\nname: planner\ndescription: Plans.\npermissionMode: plan\n---\nYou plan.\n');
-    ws.write('.brain/agents/editor.md', '---\nname: editor\ndescription: Edits.\npermissionMode: acceptEdits\n---\nYou edit.\n');
+    ws.write('.brain-config/agents/editor.md', '---\nname: editor\ndescription: Edits.\npermissionMode: acceptEdits\n---\nYou edit.\n');
     ws.write('.brain/agents/quiet.md', '---\nname: quiet\ndescription: Asks nothing.\npermissionMode: dontAsk\n---\nYou do not ask.\n');
     ws.model.script = Array.from({ length: 4 }, () => ({ text: 'ok' }));
     const init = async (argv: string[]) => jsonLines((await ask([...argv, '--output-format', 'stream-json', '--verbose'])).stdout)[0]!;
@@ -560,7 +611,7 @@ describe('more of the startup', () => {
   it('a sub-agent that names a profile runs on it; MCP tools of the session and of a sub-agent show that they run', async () => {
     const server = mcpServer(ws);
     ws.writeConfig({ profiles: { other: { provider: 'openai-compatible', model: 'other-model', baseURL: ws.model.baseURL } }, mcpServers: { calc: server } });
-    ws.write('.brain/agents/elsewhere.md', `---\nname: elsewhere\ndescription: Elsewhere.\nprofile: other\nmcpServers:\n  - own:\n      command: ${JSON.stringify(server.command)}\n      args: [${JSON.stringify(server.args[0])}]\n---\nYou work elsewhere.\n`);
+    ws.write('.brain-config/agents/elsewhere.md', `---\nname: elsewhere\ndescription: Elsewhere.\nprofile: other\nmcpServers:\n  - own:\n      command: ${JSON.stringify(server.command)}\n      args: [${JSON.stringify(server.args[0])}]\n---\nYou work elsewhere.\n`);
     ws.model.script = [
       { tool: { name: 'mcp__calc__add', args: { a: 1, b: 2 } }, when: fromMain },
       { tool: { name: 'task', args: { type: 'elsewhere', description: 'there', prompt: 'Add there.' } }, when: fromMain },

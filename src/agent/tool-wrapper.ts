@@ -1,4 +1,5 @@
 import type { ToolSet } from 'ai';
+import type { AuditEntry } from '../audit.js';
 import { callScope } from '../approval.js';
 import type { HookConfig, HookEvent, HookOutcome } from '../hooks.js';
 import type { ImageSink } from '../images.js';
@@ -25,6 +26,8 @@ export interface ToolWrapHost {
   instructionsAfter(name: string, input: unknown): string | undefined;
   /** Shows the user what a hook reported. */
   warn(text: string): void;
+  /** Keeps a line of the audit record (see audit.ts), if the session keeps one. */
+  audit?(entry: AuditEntry): void;
 }
 
 export interface WrapOptions {
@@ -117,6 +120,9 @@ async function runGuarded(
     options.gate.announced.add(call.toolCallId);
   }
   display.call(name, input);
+  const began = Date.now();
+  /** Why the call failed, for the audit record; undefined while it has not. */
+  let failure: string | undefined;
   const signature = `${name} ${JSON.stringify(input)}`;
   // A call that is still running when the turn is stopped ends later. By then the turn is
   // over, so nothing more is drawn for it.
@@ -164,9 +170,11 @@ async function runGuarded(
     if (added) text = `${text}\n\nA hook of the user added:\n${added}`;
     return after.blocked || added || replaced || applying ? text : output;
   } catch (err) {
-    if (!stopped()) display.error(errorText(err));
+    failure = errorText(err);
+    if (!stopped()) display.error(failure);
     throw err;
   } finally {
+    host.audit?.({ event: 'tool', tool: name, input, ok: failure === undefined, ...(failure === undefined ? {} : { error: failure }), ms: Date.now() - began, ...(options.agent ? { agent: options.agent.agent_type } : {}) });
     if (!stopped()) display.after();
   }
 }

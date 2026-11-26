@@ -12,15 +12,15 @@ Bevor `brain` etwas verändert, fragt es dich. Während es arbeitet, kannst du w
 
 - [Installation](#installation)
 - [Erste Schritte](#erste-schritte)
-- [Modell einrichten](#modell-einrichten): [Profile](#profile), [Anbieter](#anbieter), [Kontextgröße](#kontextgröße), [Amazon Bedrock](#amazon-bedrock), [Vorrang](#vorrang)
-- [In der Sitzung](#in-der-sitzung): [Schreiben, während das Modell arbeitet](#schreiben-während-das-modell-arbeitet), [Dateien erwähnen](#dateien-erwähnen), [Bilder](#bilder), [Text einfügen](#text-einfügen), [Darstellung](#darstellung)
+- [Modell einrichten](#modell-einrichten): [Profile](#profile), [Was das Modell kann](#was-das-modell-kann), [Schlüssel im Schlüsselbund](#schlüssel-im-schlüsselbund), [Anbieter](#anbieter), [Kontextgröße](#kontextgröße), [Modelle für kleine, mittlere und große Arbeit](#modelle-für-kleine-mittlere-und-große-arbeit), [Amazon Bedrock](#amazon-bedrock), [Vorrang](#vorrang)
+- [In der Sitzung](#in-der-sitzung): [Schreiben, während das Modell arbeitet](#schreiben-während-das-modell-arbeitet), [Dateien erwähnen](#dateien-erwähnen), [Bilder](#bilder), [Spracheingabe](#spracheingabe), [Text einfügen](#text-einfügen), [Darstellung](#darstellung)
 - [Freigaben](#freigaben): [Die Frage](#die-frage), [Modi](#modi), [Planmodus](#planmodus), [Regeln](#regeln)
-- [Gespräche](#gespräche): [Speichern und fortsetzen](#speichern-und-fortsetzen), [Checkpoints](#checkpoints), [Lange Gespräche](#lange-gespräche), [Token-Verbrauch](#token-verbrauch), [Geplante Prompts](#geplante-prompts)
+- [Gespräche](#gespräche): [Speichern und fortsetzen](#speichern-und-fortsetzen), [Checkpoints](#checkpoints), [Lange Gespräche](#lange-gespräche), [Verbrauch und Kosten](#verbrauch-und-kosten), [Geplante Prompts](#geplante-prompts)
 - [Tools, Unter-Agenten und Worktrees](#tools-unter-agenten-und-worktrees): [Tools](#tools), [Web](#web), [Unter-Agenten](#unter-agenten), [Worktrees](#worktrees)
 - [Anweisungen für das Modell](#anweisungen-für-das-modell): [Anweisungsdateien](#anweisungsdateien), [Notizen des Modells](#notizen-des-modells), [Was das Modell sonst erfährt](#was-das-modell-sonst-erfährt)
-- [Erweitern](#erweitern): [Skills](#skills), [Plugins](#plugins), [MCP-Server](#mcp-server), [Hooks](#hooks), [Sprachserver (LSP)](#sprachserver-lsp), [Editor (VS Code)](#editor-vs-code)
-- [Einstellungen](#einstellungen): [Wo Einstellungen stehen](#wo-einstellungen-stehen), [Alle Einstellungen](#alle-einstellungen), [Einstellungen eines Projekts](#einstellungen-eines-projekts), [Ausgabestile, Farben und Benachrichtigungen](#ausgabestile-farben-und-benachrichtigungen), [Statuszeile](#statuszeile)
-- [Sicherheit](#sicherheit): [Sandbox](#sandbox), [Richtlinien eines Administrators](#richtlinien-eines-administrators)
+- [Erweitern](#erweitern): [Skills](#skills), [Plugins](#plugins), [MCP-Server](#mcp-server), [Hooks](#hooks), [Sprachserver (LSP)](#sprachserver-lsp), [Editor (VS Code, JetBrains)](#editor-vs-code-jetbrains)
+- [Einstellungen](#einstellungen): [Wo Einstellungen stehen](#wo-einstellungen-stehen), [Alle Einstellungen](#alle-einstellungen), [Einstellungen eines Projekts](#einstellungen-eines-projekts), [Dateien von Claude Code](#dateien-von-claude-code), [Ausgabestile, Farben und Benachrichtigungen](#ausgabestile-farben-und-benachrichtigungen), [Statuszeile](#statuszeile)
+- [Sicherheit](#sicherheit): [Sandbox](#sandbox), [Protokoll](#protokoll), [Richtlinien eines Administrators](#richtlinien-eines-administrators)
 - [Skripte und Automatisierung](#skripte-und-automatisierung)
 - [Referenz](#referenz): [Optionen](#optionen), [Befehle im Terminal](#befehle-im-terminal), [Befehle in der Sitzung](#befehle-in-der-sitzung), [Tasten](#tasten), [Umgebungsvariablen](#umgebungsvariablen), [Dateien in ~/.brain](#dateien-in-brain), [Dateien im Projektordner](#dateien-im-projektordner)
 - [Grenzen](#grenzen)
@@ -42,7 +42,7 @@ npm link        # macht den Befehl `brain` überall verfügbar
 
 ## Erste Schritte
 
-1. **Modell einrichten.** `brain config` fragt der Reihe nach: Anbieter, Adresse (bei einem eigenen Server Pflicht, bei Bedrock stattdessen die Region), Modell, API-Key, ob das Modell Tools benutzen kann, und einen Namen. Du wählst mit den Pfeiltasten und bestätigst mit Enter. Heraus kommt ein *Profil* in der Config `~/.brain/config.json`; das erste Profil wird zum Standard.
+1. **Modell einrichten.** `brain config` fragt der Reihe nach: Anbieter, Adresse (bei einem eigenen Server Pflicht, bei Bedrock stattdessen die Region), Modell, API-Key (auf Wunsch sicher im [Schlüsselbund](#schlüssel-im-schlüsselbund) des Systems) und einen Namen. Du wählst mit den Pfeiltasten und bestätigst mit Enter. Währenddessen prüft `brain` im Hintergrund, [was das Modell kann](#was-das-modell-kann): Tools aufrufen, Bilder lesen, Bilder erstellen, Sprache mitschreiben. Heraus kommt ein *Profil* in der Config `~/.brain/config.json`; das erste Profil wird zum Standard.
 
    Es geht auch ohne Profil, zum Beispiel mit einem lokalen Ollama-Server:
 
@@ -78,7 +78,7 @@ git diff | brain -p "schreib eine Commit-Message"   # stdin wird an den Prompt a
 brain --profile claude             # ein anderes Profil
 brain -w feature                   # in einem eigenen Git-Worktree arbeiten
 brain doctor                       # prüfen, ob alles funktioniert
-brain usage                        # bisher verbrauchte Tokens
+brain usage                        # verbrauchte Tokens und Kosten (auch: brain usage week)
 ```
 
 Alle Optionen stehen in der [Referenz](#optionen); `brain --help` zeigt sie ebenfalls.
@@ -128,7 +128,7 @@ Ein Profil sagt `brain`, mit welchem Anbieter und welchem Modell es arbeitet. Pr
 | `provider` | der Anbieter, siehe [Anbieter](#anbieter) |
 | `model` | Name des Modells, bei Azure der Name des Deployments |
 | `baseURL` | Adresse der API. Pflicht bei `openai-compatible`, sonst optional |
-| `apiKey` | der Schlüssel selbst oder `env:NAME`; dann liest `brain` ihn aus der Umgebungsvariablen `NAME`, und in der Config steht kein Geheimnis |
+| `apiKey` | der Schlüssel selbst, `env:NAME` (dann liest `brain` ihn aus der Umgebungsvariablen `NAME`) oder `keychain:NAME` (dann liegt er im [Schlüsselbund](#schlüssel-im-schlüsselbund) des Systems); in den beiden letzten Fällen steht kein Geheimnis in der Config |
 | `contextWindow` | Kontextgröße des Modells in Tokens (Standard 128000), siehe [Kontextgröße](#kontextgröße) |
 | `effort` | wie gründlich dieses Modell standardmäßig nachdenkt: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` |
 | `fallbackModel` | Ausweichmodell, wenn dieses überlastet oder nicht vorhanden ist |
@@ -136,18 +136,48 @@ Ein Profil sagt `brain`, mit welchem Anbieter und welchem Modell es arbeitet. Pr
 | `headers` | zusätzliche HTTP-Header, als Objekt |
 | `resourceName`, `apiVersion` | nur Azure |
 | `region`, `awsProfile` | nur Bedrock, siehe [Amazon Bedrock](#amazon-bedrock) |
+| `capabilities` | was jedes Modell des Profils kann; trägt `brain config` selbst ein, siehe [Was das Modell kann](#was-das-modell-kann) |
 
 Profile verwalten:
 
 ```bash
 brain config                  # ein Profil anlegen (auch: brain config add)
 brain config list             # alle Profile; * markiert den Standard
+brain config check [name]     # noch einmal prüfen, was das Modell eines Profils kann
+brain config keychain         # Schlüssel aus der Config in den Schlüsselbund verschieben
 brain config default claude   # Standardprofil festlegen
 brain config remove claude    # Profil löschen
 brain config path             # wo die Config liegt
 ```
 
 Ein anderes Profil wählst du mit `brain --profile <name>`, mit der Variablen `BRAIN_PROFILE` oder in der Sitzung mit `/profile`. `/model` wechselt nur das Modell.
+
+### Was das Modell kann
+
+Während du in `brain config` die letzten Fragen beantwortest, prüft `brain` im Hintergrund mit ein paar kleinen Anfragen, was das Modell kann, und zeigt es am Ende:
+
+```
+What llama3 can do
+  Tool calls       yes
+  Reading images   no · a pasted image is refused, with a note
+  Creating images  no model for it · set one with /config models.image <model> …
+  Speech input     with whisper-1
+```
+
+- **Tool-Aufrufe:** Kann das Modell keine Tools aufrufen, wird das Profil ein reiner Chat (`"tools": false`). Früher war das eine Frage im Assistenten.
+- **Bilder lesen:** `brain` schickt ein kleines rotes Bild und fragt nach der Farbe. Kann das Modell keine Bilder lesen, nimmt `brain` beim Einfügen (Ctrl+V) kein Bild an und sagt das; ein mit `@` erwähntes Bild wird nicht mitgeschickt, und das Modell bekommt kein `view_image`.
+- **Bilder erstellen:** Ein Gemini-Bildmodell kann das selbst. Sonst braucht es ein eigenes Bildmodell (`models.image`, siehe [unten](#modelle-für-kleine-mittlere-und-große-arbeit)); bietet der Endpunkt eines an (etwa `gpt-image-1`), schlägt `brain` es vor. Dann hat das Modell das Tool `create_image`.
+- **Spracheingabe:** Ein Modell, das Audio annimmt (etwa Gemini), schreibt selbst mit. Sonst braucht es ein Sprachmodell (`models.voice`, etwa `whisper-1`); auch das schlägt `brain` vor, wenn der Endpunkt eines anbietet. Siehe [Spracheingabe](#spracheingabe).
+
+Das Ergebnis steht im Profil unter `capabilities`, je Modell. `brain config check [name]` prüft erneut, etwa für ein Profil, das vor dieser Prüfung angelegt wurde. Was sich nicht klären ließ (Endpunkt nicht erreichbar), bleibt offen; dann versucht `brain` es einfach.
+
+### Schlüssel im Schlüsselbund
+
+Statt einen API-Key in die Config zu schreiben, legt ihn `brain config` auf Wunsch in den Schlüsselbund des Systems: die Anmeldeinformationsverwaltung von Windows, den Schlüsselbund von macOS oder unter Linux den Secret Service (GNOME Keyring, KWallet; dafür muss `secret-tool` installiert sein). In der Config steht dann nur `"apiKey": "keychain:<profil>"`.
+
+- **Bequem:** `brain` liest den Schlüssel einmal pro Sitzung; unter Windows dauert das etwa eine Viertelsekunde.
+- **Sicher:** Der Schlüssel liegt verschlüsselt beim System, an dein Benutzerkonto gebunden, und geht den Programmen nur über ihre Eingabe zu, nie als Argument, das in der Prozessliste stünde.
+- **Umziehen:** `brain config keychain` verschiebt alle Schlüssel, die im Klartext in der Config stehen, in den Schlüsselbund. `brain config remove <profil>` nimmt auch den Schlüssel dort wieder heraus.
 
 ### Anbieter
 
@@ -173,6 +203,28 @@ Wie groß der Kontext eines Modells ist, weiß `brain` nicht von selbst. Trag di
 ```
 
 Danach richtet sich, wann `brain` ein langes Gespräch kürzt, siehe [Lange Gespräche](#lange-gespräche). Für eine Sitzung geht es auch mit `--context-window <n>`.
+
+### Modelle für kleine, mittlere und große Arbeit
+
+Das Gespräch läuft auf dem Modell des Profils. Für die Arbeit drumherum kannst du in den [Einstellungen](#einstellungen) unter `models` andere Modelle festlegen, etwa ein kleines, schnelles für Nebensachen. Was du nicht angibst, erledigt das Modell des Gesprächs; ohne `models` läuft also alles auf einem Modell.
+
+| Schlüssel | Wofür |
+|---|---|
+| `models.small` | kleine Arbeit: der Vorschlag für deine nächste Nachricht, `/btw`, die Prüfung eines [Ziels](#befehle-in-der-sitzung) (`/goal`), Hooks, die das Modell fragen, und der Unter-Agent `explore` |
+| `models.medium` | mittlere Arbeit: das Zusammenfassen langer Gespräche und das Ergebnis als Daten (`--json-schema`) |
+| `models.large` | große Arbeit: der Unter-Agent `plan` |
+| `models.image` | Bilder erstellen (das Tool `create_image`) |
+| `models.voice` | Sprache mitschreiben ([Spracheingabe](#spracheingabe)) |
+
+```json
+{ "models": { "small": "qwen3:4b", "large": "@cloud", "voice": "@openai whisper-1" } }
+```
+
+- **Schreibweise:** ein Modellname gilt beim Anbieter des Gesprächs; `"@profil"` nimmt ein anderes Profil mit dessen Modell, `"@profil modell"` ein anderes Modell dieses Profils. Als Objekt geht es auch: `{ "profile": "cloud", "model": "…" }`.
+- **Ändern:** `/config models.small qwen3:4b` gilt sofort. Ein Modell, das sich nicht verwenden lässt (etwa ein unbekanntes Profil), meldet `brain` beim Start und bei `/config`; diese Arbeit macht dann das Modell des Gesprächs.
+- **Anzeige:** `/status` zeigt, welches Modell welche Arbeit macht, der Begrüßungsblock die gesetzten unter „Models“.
+- **Unter-Agenten und Skills** können mit `model: small`, `medium` oder `large` eine Größe verlangen; die Kurznamen von Claude Code bedeuten dasselbe (`haiku` = klein, `sonnet` = mittel, `opus` = groß).
+- **Verbrauch:** Jede Anfrage zählt für das Modell, das sie beantwortet hat, mit dessen Preis, siehe [Verbrauch und Kosten](#verbrauch-und-kosten).
 
 ### Amazon Bedrock
 
@@ -225,15 +277,30 @@ Erscheint eine Freigabe-Frage, während du gerade tippst, zählen deine Tasten n
 
 ### Bilder
 
-Voraussetzung ist ein Modell, das Bilder versteht. Unterstützt werden PNG, JPG, GIF und WebP bis 5 MB, höchstens fünf pro Nachricht.
+Voraussetzung ist ein Modell, das Bilder versteht; `brain config` prüft das (siehe [Was das Modell kann](#was-das-modell-kann)). Kann es keine lesen, sagt `brain` das beim Einfügen und schickt keine mit. Unterstützt werden PNG, JPG, GIF und WebP bis 5 MB, höchstens fünf pro Nachricht.
 
 - **`@bild.png`** hängt ein Bild an, genau wie eine Datei.
 - **Ein vollständiger Pfad** in der Nachricht genügt ebenfalls. Das passiert von selbst, wenn du eine Bilddatei ins Terminal ziehst.
 - **Ctrl+V** fügt das Bild aus der Zwischenablage ein, etwa einen Screenshot. In der Eingabe erscheint dafür der Platzhalter `[Image #1]`; du kannst davor und dahinter schreiben. Löschst du den Platzhalter, wird das Bild nicht mitgeschickt.
 - **Alt+V** tut dasselbe in Terminals, die Ctrl+V selbst zum Einfügen von Text benutzen, etwa Windows Terminal. `/paste` geht überall.
 - **Das Modell selbst** kann sich mit dem Tool `view_image` eine Bilddatei ansehen, zum Beispiel ein erzeugtes Diagramm.
+- **Bilder erstellen** kann das Modell mit `create_image`, wenn es selbst Bilder macht oder ein Bildmodell (`models.image`) eingetragen ist. Es speichert das Bild als neue Datei, etwa `assets/logo.png`, und fragt vorher wie bei jeder Dateiänderung; eine vorhandene Datei ersetzt es nicht.
 
 Bilder werden mit dem Gespräch gespeichert und bei jeder Anfrage erneut mitgeschickt, bis das Gespräch zusammengefasst wird.
+
+### Spracheingabe
+
+Wie bei Claude Code: `/voice` schaltet die Spracheingabe ein, danach gilt auf einer leeren Eingabezeile:
+
+- **Halten** (`/voice hold`, der Standard): Leertaste gedrückt halten, sprechen, loslassen.
+- **Antippen** (`/voice tap`): einmal Leertaste zum Starten, noch einmal zum Beenden.
+- **Esc** verwirft eine Aufnahme.
+
+Was du gesagt hast, steht danach in der Eingabezeile; mit `"voice": { "autoSubmit": true }` wird es gleich abgeschickt. `/voice off` schaltet ab. In einer Zeile, in der schon Text steht, tippt die Leertaste wie immer ein Leerzeichen. Die Taste lässt sich in der [Tastenbelegung](#tasten) als `voice:pushToTalk` ändern.
+
+- **Mitschreiben** tut das Sprachmodell unter `models.voice` (etwa `whisper-1` bei OpenAI oder einem Server, der `/audio/transcriptions` anbietet) oder ein Modell des Gesprächs, das Audio annimmt. Gibt es keines, sagt `brain` das bei `/voice`.
+- **Aufnehmen:** Unter Windows nimmt `brain` über die Multimedia-Funktionen des Systems auf, ohne dass etwas zu installieren ist. Unter Linux braucht es `arecord` (alsa-utils), SoX oder ffmpeg, unter macOS SoX oder ffmpeg.
+- **Einstellungen:** `voice.enabled`, `voice.mode` (`hold` oder `tap`) und `voice.autoSubmit`, wie bei Claude Code.
 
 ### Text einfügen
 
@@ -264,6 +331,8 @@ Die Frage ist ein Menü. Du wählst mit den Pfeiltasten und Enter oder direkt mi
 
 „Don't ask again“ gilt nur für diese Sitzung. Dauerhaft wird eine Erlaubnis erst als [Regel](#regeln) in der Config. Verlangt eine Regel unter `ask` die Frage jedes Mal, gibt es nur „Yes“ und „No“.
 
+Für Befehle, die beliebige andere ausführen können, bietet `brain` kein „don't ask again“ an: `find` (wegen `-exec`), `sed`, `awk`, `xargs`, Shells wie `sh` und `pwsh`, `env`, `curl` und `wget`. Ebenso wenig für ein Programm allein, wenn danach eine Option steht: Eine Regel für `git` (aus `git -c … x`) oder `node` (aus `node -e …`) würde alles erlauben, was das Programm kann.
+
 Im Einmal-Modus ohne Terminal kann niemand gefragt werden. Was eine Freigabe braucht, wird dann abgelehnt, außer eine Regel oder `--yes` erlaubt es, siehe [Skripte und Automatisierung](#skripte-und-automatisierung).
 
 ### Modi
@@ -273,14 +342,22 @@ Der Modus legt fest, wie viel ohne Frage geschehen darf:
 | Modus | Verhalten |
 |---|---|
 | `ask` (Standard) | fragt vor Dateiänderungen, Befehlen, Web-Zugriffen, MCP-Aufrufen und vor dem Lesen außerhalb des Projektordners |
-| `edits` | ändert Dateien ohne Frage; alles andere fragt weiter |
+| `edits` | ändert Dateien im Projektordner (und in den Ordnern von `--add-dir`) ohne Frage; alles andere fragt weiter |
 | `plan` | ändert nichts, siehe [Planmodus](#planmodus) |
 
 Shift+Tab wechselt den Modus der Reihe nach, `/mode <modus>` setzt ihn, `--mode <modus>` beim Start. `--yes` (oder `/yes on`) erlaubt alles ohne Frage.
 
 In der Schreibweise von Claude Code (`--permission-mode`, `"permissions": { "defaultMode": … }`) heißen die Modi `default`, `acceptEdits`, `plan`, `bypassPermissions` (wie `--yes`) und zusätzlich `dontAsk`: Was nicht durch eine Regel erlaubt ist, wird abgelehnt statt erfragt.
 
-**Ohne Frage laufen** außerdem Befehle, die nur etwas anzeigen, etwa `git status`, `git diff`, `git log`, `ls`, `pwd` und `Get-Date`. Befehle mit `;`, `|`, `&&`, Umleitungen oder Klammern zählen nie dazu.
+**Auch im Modus `edits` fragt `brain`** vor Änderungen außerhalb des Projektordners, in den Ordnern `.git`, `.brain`, `.claude`, `.vscode`, `.idea` und `.husky` (was dort liegt, läuft oder wirkt später von selbst) und in `~/.brain`. Ein Link im Projekt, der nach draußen zeigt, zählt als draußen. So wird aus „Dateien ändern“ kein „Befehle ausführen“.
+
+**Ohne Frage laufen** außerdem Befehle, die nur etwas anzeigen, etwa `git status`, `git diff`, `git log`, `ls`, `pwd` und `Get-Date`. Befehle mit `;`, `|`, `&&`, Umleitungen, Klammern oder Steuerzeichen (auch einem Wagenrücklauf, der in PowerShell Befehle trennt) zählen nie dazu. Ebenso wenig:
+- Befehle, die einen anderen Rechner ansprechen (`\\server\freigabe`),
+- `gci env:`, das alle Umgebungsvariablen samt Schlüsseln zeigt,
+- `git blame --contents`,
+- `tree -o` und `file -C`, die eine Datei schreiben.
+
+In einem Repository, dessen eigene Git-Config Programme für lesende Befehle nennt (`core.fsmonitor`, `diff.external`, `textconv`, Filter, Pager), fragt `brain` auch vor `git status` und Ähnlichem. Ein solches Repository kommt etwa als Archiv mit seinem `.git`-Ordner.
 
 ### Planmodus
 
@@ -313,7 +390,11 @@ Regeln legen dauerhaft fest, was ohne Frage geschieht, was immer fragt und was n
 | `mcp:server` | alle Tools dieses Servers |
 | `mcp:server/tool` | dieses eine Tool |
 
-Auch die Schreibweise von Claude Code wird gelesen, etwa `Bash(npm test)` oder `Edit`.
+Auch die Schreibweise von Claude Code wird gelesen, etwa `Bash(npm test)` oder `Edit`. Was `brain` nicht so eng ausdrücken kann wie Claude Code, nämlich eine Regel für bestimmte Pfade wie `Edit(src/**)` oder `Read(./.env)`, zählt vorsichtig:
+- **Unter `allow` entfällt sie,** denn sonst würde sie alle Änderungen erlauben.
+- **Unter `ask` und `deny` gilt sie für die ganze Art:** `Edit(src/**)` für alle Änderungen, `Read(…)` für das Lesen außerhalb des Projekts.
+
+Lesen innerhalb des Projekts fragt in `brain` nie, deshalb kann `Read(./.env)` dort nichts verbieten.
 
 ```bash
 brain --allow edit,"shell:npm test",web:docs.python.org
@@ -324,7 +405,14 @@ brain --allow edit,"shell:npm test",web:docs.python.org
 ```
 
 - **Woher:** dauerhaft aus der Config (und aus den [Einstellungen eines Projekts](#einstellungen-eines-projekts)); für eine Sitzung aus `--allow`, `--allowedTools "Bash(npm test)"` oder `/permissions allow|ask|deny <regel>`. `/permissions` allein zeigt alle Regeln.
-- **Strenger:** Regeln unter `ask` und `deny` greifen auch für einen Befehl mitten in einer Kette (`cd x && git push`) und für Unterdomains (`web:example.com` trifft auch `docs.example.com`).
+- **Strenger:** Regeln unter `ask` und `deny` greifen auch in diesen Fällen:
+  - für einen Befehl mitten in einer Kette (`cd x && git push`),
+  - in Anführungszeichen (`sh -c 'rm -rf x'`),
+  - hinter `sudo`, `xargs` oder `timeout`,
+  - unabhängig von der Schreibweise des Programms (`\rm`, `/bin/rm`, `rm.exe`),
+  - für Unterdomains (`web:example.com` trifft auch `docs.example.com`).
+
+  Sie dürfen auch länger sein: `shell:git push --force` trifft nur das.
 - **Kein Schutz:** Gegen ein Modell, das es darauf anlegt, helfen Regeln nicht: Ein Befehl lässt sich in einem Skript verstecken. Dafür ist die [Sandbox](#sandbox) da.
 
 ## Gespräche
@@ -372,23 +460,26 @@ Der Kontext eines Modells ist begrenzt. `brain` hält das Gespräch in zwei Stuf
 
 Damit das stimmt, muss `brain` die [Kontextgröße](#kontextgröße) des Modells kennen.
 
-### Token-Verbrauch
+### Verbrauch und Kosten
 
-`/usage` in der Sitzung und `brain usage` im Terminal zeigen den Verbrauch:
+`/usage` (auch `/cost`) in der Sitzung und `brain usage` im Terminal zeigen Tokens und Kosten, jederzeit auch ohne laufende Sitzung:
 
 ```
-Token usage
-                 Requests    Input        Cached   Output
-  This session          6   15,300   12,300 (80%)      240
-  All sessions        120  412,907   301,115 (73%)   9,842
-
-  Context in use: 3.0k of 128k tokens (2%)
+Usage
+                 Requests    Input        Cached   Output     Cost
+  This session          6   15,300   12,300 (80%)      240   $0.0312
+  Today                14   41,200   30,100 (73%)    1,020   $0.09
+  This week            52  198,000  141,000 (71%)    4,800   $0.41
+  This month          120  412,907  301,115 (73%)    9,842   $0.88*
+  All time            120  412,907  301,115 (73%)    9,842   $0.88*
 ```
 
-- **Input** sind alle gesendeten Tokens, **Cached** ist der Teil davon, den der Anbieter aus seinem Cache gelesen hat. **Output** sind die erzeugten Tokens. Meldet der Anbieter auch geschriebene Cache-Tokens, erscheint die Spalte **Cache write**.
-- **This session** zählt das aktuelle Gespräch. Setzt du ein Gespräch fort, läuft sein Zähler weiter.
-- **All sessions** zählt alles seit dem ersten Start, bei mehreren Modellen zusätzlich je Modell.
-- Die Zahlen stammen vom Anbieter. Meldet er keine gecachten Tokens, steht dort 0.
+- **Zeiträume:** `/usage today`, `week`, `month` oder `all` (ebenso `brain usage month`) zeigen den Zeitraum je Modell, das teuerste zuerst. Die Woche beginnt am Montag; es gilt die Ortszeit.
+- **Input** sind alle gesendeten Tokens, **Cached** ist der Teil davon, den der Anbieter aus seinem Cache gelesen hat. **Output** sind die erzeugten Tokens. Meldet der Anbieter auch geschriebene Cache-Tokens, erscheint die Spalte **Cache write**. Die Zahlen stammen vom Anbieter; meldet er keine gecachten Tokens, steht dort 0.
+- **Kosten** in US-Dollar, je Anfrage mit dem Preis ihres Modells: aus der öffentlichen Preisliste des LiteLLM-Projekts, die `brain` höchstens einmal am Tag im Hintergrund lädt (`~/.brain/prices.json`), oder aus deinen eigenen Preisen. Ein Modell auf diesem Rechner oder im lokalen Netz kostet nichts. `*` heißt: für einen Teil kennt `brain` keinen Preis, `?`: für nichts davon; welche Modelle das sind, steht darunter.
+- **Eigene Preise** in Dollar je Million Tokens gelten vor der Liste: `"prices": { "mein-modell": { "input": 0.5, "output": 1.5, "cacheRead": 0.05 } }` in der Config. `"priceList": false` lädt die Liste nie; `BRAIN_PRICE_LIST_URL` nennt eine andere.
+- **Statuszeile:** Kostet die Sitzung etwas, steht der Betrag unter der Eingabe; das Feld `cost.total_cost_usd` der [Statuszeile](#statuszeile) und `total_cost_usd` im JSON von `brain -p` haben ihn ebenfalls.
+- **Seit wann:** Tokens zählt `brain` seit dem ersten Start, Kosten je Tag seit dieser Version; was davor lag, hat keinen bekannten Preis.
 
 Damit möglichst viel aus dem Cache kommt, schickt `brain` den Anfang des Gesprächs von Anfrage zu Anfrage unverändert. Bei Anthropic setzt es die nötigen Cache-Marken selbst.
 
@@ -405,7 +496,7 @@ Das Modell kann auch selbst planen:
 - **`cron_create`** mit einem Cron-Ausdruck in Ortszeit (`*/10 * * * *`, `0 9 * * 1-5`), einmalig oder wiederholt. Wiederholte Aufträge enden nach sieben Tagen. Mit `durable` überdauern sie einen Neustart; sie stehen dann in `~/.brain/projects/<projekt>/scheduled.json`.
 - **`schedule_wakeup`** für ein einmaliges „schau in fünf Minuten noch mal“, nach einer bis 60 Minuten.
 
-Geplante Prompts werden gesendet, wenn gerade nichts läuft.
+Geplante Prompts werden gesendet, wenn gerade nichts läuft. Ein Auftrag, den das Modell plant, geht nur als Text an das Modell: Ein `!befehl` darin läuft nicht, und von den `/`-Befehlen laufen nur Skills und Prompts von MCP-Servern, nicht etwa `/yes` oder `/config`. Dasselbe gilt für den `initialPrompt` eines Agents. Nur was du mit `/loop` selbst planst, läuft wie getippt.
 
 ## Tools, Unter-Agenten und Worktrees
 
@@ -419,8 +510,9 @@ Geplante Prompts werden gesendet, wenn gerade nichts läuft.
 | `shell_output`, `shell_stop` | einen Hintergrundbefehl auslesen oder stoppen | nein |
 | `monitor` | einen Befehl im Hintergrund beobachten: neue Ausgabe kommt beim Modell als Nachricht an (Standard 30 Minuten, höchstens eine Stunde) | wie `shell` |
 | `web_fetch`, `web_search` | eine Seite abrufen, im Web suchen, siehe [Web](#web) | ja |
-| `todo_write` | eine Aufgabenliste für mehrschrittige Arbeit (Ctrl+T zeigt sie) | nein |
-| `view_image` | eine Bilddatei ansehen | nur außerhalb des Projektordners |
+| `task_create`, `task_update`, `task_get`, `task_list` | die Aufgabenliste für mehrschrittige Arbeit, wie bei Claude Code: Aufgaben anlegen, auf `in_progress` oder `completed` setzen, Bearbeiter und Abhängigkeiten eintragen (Ctrl+T zeigt sie) | nein |
+| `view_image` | eine Bilddatei ansehen (nur bei Modellen, die Bilder lesen) | nur außerhalb des Projektordners |
+| `create_image` | ein Bild erzeugen und als neue Datei speichern (nur mit einem [Bildmodell](#was-das-modell-kann)) | ja, wie eine Dateiänderung |
 | `ask_user` | dir bis zu vier Fragen mit Antworten zur Auswahl stellen (immer auch freie Antwort) | ist selbst eine Frage |
 | `enter_plan_mode`, `exit_plan_mode` | in den [Planmodus](#planmodus) wechseln; einen Plan vorlegen | du stimmst zu oder gibst Rückmeldung |
 | `enter_worktree`, `exit_worktree` | die Sitzung in einen eigenen [Worktree](#worktrees) verlegen und zurück | nur das Entfernen eines Worktrees mit Änderungen |
@@ -430,7 +522,7 @@ Geplante Prompts werden gesendet, wenn gerade nichts läuft.
 | `tool_search` | bei mehr als 40 MCP-Tools: die passenden suchen; erst dann bekommt das Modell sie (spart Kontext) | nein |
 | `skill` | einen [Skill](#skills) laden (nur vorhanden, wenn es Skills gibt) | nein |
 | `lsp` | einen [Sprachserver](#sprachserver-lsp) fragen: Definition, Verwendungen, Typ, Symbole, Probleme | nein |
-| `ide_diagnostics` | die Probleme, die dein [Editor](#editor-vs-code) anzeigt (nur mit verbundenem Editor) | nein |
+| `ide_diagnostics` | die Probleme, die dein [Editor](#editor-vs-code-jetbrains) anzeigt (nur mit verbundenem Editor) | nein |
 | `mcp__<server>__<tool>` | Tools aus [MCP-Servern](#mcp-server) | ja |
 | `list_mcp_resources`, `read_mcp_resource` | Ressourcen von MCP-Servern auflisten und lesen | nur das Lesen, wie ein Aufruf dieses Servers |
 
@@ -440,10 +532,11 @@ Geplante Prompts werden gesendet, wenn gerade nichts läuft.
 - **Probleme nach Änderungen:** Gibt es einen Sprachserver für die Datei, erfährt das Modell nach jeder Änderung die Fehler und Warnungen, die er meldet.
 - **PDF:** Bis zehn Seiten liest `read_file` alles, sonst höchstens 20 Seiten je Aufruf. Seiten ohne Text (Scans) bekommt das Modell als Bild, wenn `pdftoppm` (Poppler) installiert ist.
 - **Schleifen:** Macht das Modell dreimal hintereinander genau denselben Aufruf mit demselben Ergebnis, wird ein vierter abgelehnt. Ausgenommen ist `shell_output`, mit dem es einen Hintergrundbefehl abfragt.
+- **Aufgabenliste:** Hauptgespräch und Unter-Agenten teilen sie. Sie liegt in `~/.brain/tasks/<gespräch>/`, eine Datei je Aufgabe, und bleibt beim Fortsetzen erhalten. `BRAIN_TASK_LIST_ID=name` (oder `CLAUDE_CODE_TASK_LIST_ID`) gibt mehreren Sitzungen eine gemeinsame Liste. Die [Hooks](#hooks) `TaskCreated` und `TaskCompleted` können das Anlegen oder Abschließen ablehnen. Mit `BRAIN_ENABLE_TASKS=0` (oder `CLAUDE_CODE_ENABLE_TASKS=0`) hat das Modell stattdessen das ältere `todo_write`, das die ganze Liste auf einmal schickt.
 
 ### Web
 
-- **`web_fetch`** ruft eine Adresse ab und wandelt HTML in lesbaren Text um. Lange Seiten kommen in Stücken von 30000 Zeichen.
+- **`web_fetch`** ruft eine Adresse ab und wandelt HTML in lesbaren Text um. Lange Seiten kommen in Stücken von 30000 Zeichen. Weiterleitungen folgt es nur auf demselben Host (mit oder ohne `www.`). Führt eine auf einen anderen Host, erfährt das Modell die neue Adresse und muss sie selbst abrufen. Dafür fragt `brain` erneut, und Regeln wie `deny: ["web:localhost"]` lassen sich so nicht über eine Weiterleitung umgehen.
 - **`web_search`** sucht ohne Einrichtung über die HTML-Seite von DuckDuckGo. Das ist keine offizielle Schnittstelle und kann automatische Anfragen ablehnen.
 
 Für verlässliche Suche trägst du in der Config einen Dienst mit API-Key ein:
@@ -465,8 +558,8 @@ Ein Unter-Agent ist ein zweites Modell-Gespräch, das eine Teilaufgabe erledigt.
 
 | Art | Darf |
 |---|---|
-| `explore` (Standard) | nur lesen und suchen, auch im Web, und Bilder ansehen |
-| `plan` | wie `explore`, aber mit dem Auftrag, einen Plan für eine Änderung auszuarbeiten |
+| `explore` (Standard) | nur lesen und suchen, auch im Web, und Bilder ansehen; läuft auf dem kleinen Modell (`models.small`) |
+| `plan` | wie `explore`, aber mit dem Auftrag, einen Plan für eine Änderung auszuarbeiten; läuft auf dem großen Modell (`models.large`) |
 | `general` | zusätzlich Dateien ändern und Befehle ausführen, mit den üblichen Freigaben |
 | eigene | was du festlegst, siehe unten |
 
@@ -499,7 +592,7 @@ Jede Ebene kostet Zeit und Tokens. `"subAgentDepth": 1` in der Config schaltet d
 
 **Fortsetzen:** Der Bericht eines Unter-Agenten endet mit seiner Kennung (`agent3`). Mit `send_message` gibt ihm das Modell später eine weitere Nachricht; er macht mit allem weiter, was er schon weiß. Die letzten 20 fertigen Unter-Agenten bleiben dafür erhalten.
 
-**Eigene Unter-Agenten** legst du als Markdown-Dateien an: in `~/.brain/agents/` für alle Projekte, in `.brain/agents/` für ein Projekt. Bei gleichem Namen gilt die Datei des Projekts. `/agents` zeigt, was geladen wurde; `/agents new <name>` legt eine Vorlage im Projekt an, `/agents new <name> user` in `~/.brain/agents/`. Neue Dateien gelten ab der nächsten Sitzung.
+**Eigene Unter-Agenten** legst du als Markdown-Dateien an: in `~/.brain/agents/` für alle Projekte, in `.brain/agents/` für ein Projekt. Bei gleichem Namen gilt die Datei des Projekts. Die von Claude Code in `.claude/agents/` gelten auch, siehe [Dateien von Claude Code](#dateien-von-claude-code). `/agents` zeigt, was geladen wurde; `/agents new <name>` legt eine Vorlage im Projekt an, `/agents new <name> user` in `~/.brain/agents/`. Neue Dateien gelten ab der nächsten Sitzung.
 
 ```markdown
 ---
@@ -520,7 +613,7 @@ Der Block zwischen den beiden Zeilen `---` am Anfang ist der *Kopf* der Datei. D
 | `description` | sagt dem Modell, wann es diesen Unter-Agenten einsetzen soll (Pflicht) |
 | `tools` | die Tools, die er benutzen darf, durch Komma getrennt oder als Liste. Ohne das Feld bekommt er alle, auch die der MCP-Server und `task` für eigene Unter-Agenten |
 | `disallowedTools` | Tools, die er nicht benutzen darf |
-| `model` | ein anderes Modell beim selben Anbieter. Ohne das Feld, mit `inherit` oder mit einem Kurznamen von Claude Code wie `sonnet` gilt das Modell der Sitzung |
+| `model` | ein anderes Modell beim selben Anbieter, oder eine Größe: `small`, `medium`, `large` (auch `haiku`, `sonnet`, `opus`), siehe [Modelle für kleine, mittlere und große Arbeit](#modelle-für-kleine-mittlere-und-große-arbeit). Ohne das Feld oder mit `inherit` gilt das Modell der Sitzung |
 | `profile` | ein anderes Profil aus deiner Config, etwa ein kleines lokales Modell |
 | `maxTurns` | wie viele Schritte er höchstens macht (Standard 40) |
 | `background` | `true`: er arbeitet immer im Hintergrund |
@@ -572,7 +665,7 @@ In Markdown-Dateien hinterlegst du Anweisungen, die das Modell vor jedem Gesprä
 | `~/.brain/AGENTS.md`, `~/.brain/rules/*.md` | dich, in jedem Projekt |
 | `AGENTS.md` (sonst `.brain/AGENTS.md`, `CLAUDE.md` oder `.claude/CLAUDE.md`) in jedem Ordner vom obersten Ordner des Git-Repositorys bis zum Arbeitsordner; außerhalb eines Repositorys nur im Arbeitsordner | das Projekt |
 | `AGENTS.local.md` (sonst `CLAUDE.local.md`) daneben | dich in diesem Projekt (nicht einchecken) |
-| `.brain/rules/*.md` | Regeln des Projekts; mit `paths:` im Kopf nur für passende Dateien |
+| `.brain/rules/*.md` (und `.claude/rules/*.md`) | Regeln des Projekts; mit `paths:` im Kopf nur für passende Dateien |
 
 - **Größe:** Von einer Datei zählen höchstens 40000 Zeichen.
 - **Unterordner:** Arbeitet das Modell mit einer Datei in einem Unterordner, bekommt es die `AGENTS.md` dieses Ordners und die Regeln, deren `paths` passen, zusammen mit dem Ergebnis des Tools.
@@ -584,7 +677,7 @@ In Markdown-Dateien hinterlegst du Anweisungen, die das Modell vor jedem Gesprä
 
 Das Modell führt für jedes Projekt eigene Notizen in `~/.brain/projects/<projekt>/memory/`. Die Datei `MEMORY.md` dort bekommt es zu Beginn jeder Sitzung (die ersten 200 Zeilen, höchstens 25 KB). In diesen Ordner darf es ohne Freigabe schreiben.
 
-Sag ihm „merk dir …“, dann schreibt es das auf. `"autoMemoryDirectory"` verlegt den Ordner, `"autoMemoryEnabled": false` schaltet die Notizen ab.
+Sag ihm „merk dir …“, dann schreibt es das auf. `"autoMemoryDirectory"` in der Config verlegt den Ordner (aus den Einstellungen eines Projekts gilt es nie), `"autoMemoryEnabled": false` schaltet die Notizen ab.
 
 ### Was das Modell sonst erfährt
 
@@ -726,7 +819,7 @@ brain mcp remove files
 | `--sse` | die URL spricht das ältere SSE-Protokoll |
 
 - **Geheimnisse:** In Werten steht `${NAME}` für eine Umgebungsvariable, die erst beim Start des Servers eingesetzt wird. So muss kein Token in der Config stehen. Schreib den Wert in einfache Anführungszeichen wie im Beispiel, sonst setzt die Shell die Variable schon beim Anlegen ein, und der Token landet doch in der Config.
-- **Prüfung:** `brain mcp add` verbindet sich sofort einmal und meldet, wie viele Tools der Server anbietet.
+- **Prüfung:** `brain mcp add` verbindet sich sofort einmal und meldet, wie viele Tools der Server anbietet. `brain mcp list` startet die Server einer `.mcp.json` erst, wenn du ihr in einer Sitzung zugestimmt hast, und keinen, den der Administrator nicht erlaubt; bis dahin nennt es sie nur.
 - **Anmeldung im Browser:** Verlangt ein Server eine Anmeldung (OAuth), öffnet `brain mcp add` oder `brain mcp login <name>` die Anmeldeseite im Browser und wartet, bis du dort fertig bist. Die Anmeldung liegt danach in `~/.brain/mcp-auth.json` und wird von selbst erneuert. Ohne Browser auf dem Rechner zeigt `BRAIN_NO_BROWSER=1 brain mcp login <name>` nur die Adresse an.
 - **Projekt-Server:** Liegt im Ordner eine `.mcp.json` im üblichen Format (`{ "mcpServers": { … } }`), fragt `brain` beim Start einmal, ob es diese Server starten darf. Die Zustimmung gilt für genau diese Fassung der Datei. Ohne Terminal werden nicht bestätigte Projekt-Server übersprungen.
 - **Freigaben:** Jeder MCP-Aufruf braucht eine Freigabe, bis du das Tool oder den Server erlaubst (`--allow mcp:server`). Im Planmodus laufen nur Tools, die der Server als rein lesend kennzeichnet.
@@ -787,6 +880,7 @@ Die Befehle laufen in derselben Shell wie das Tool `shell`. Das Beispiel ist fü
 | `InstructionsLoaded` | wenn eine Anweisungsdatei geladen wird | – |
 | `CwdChanged`, `DirectoryAdded` | nach `/cd`, `/add-dir`, `--add-dir` | – |
 | `WorktreeCreate`, `WorktreeRemove` | statt der Git-Befehle, wenn ein [Worktree](#worktrees) entsteht oder entfernt wird (für andere Versionsverwaltung); `WorktreeCreate` gibt den Ordner auf stdout aus | `WorktreeCreate`: kein Worktree |
+| `TaskCreated`, `TaskCompleted` | bevor das Modell eine Aufgabe der [Aufgabenliste](#tools) anlegt oder als erledigt markiert (`task_id`, `task_subject`, `task_description`) | die Aufgabe wird nicht angelegt; sie bleibt offen |
 
 **Exit-Code:** 0 lässt alles weiterlaufen. 2 blockiert; was der Hook auf stderr schreibt, bekommt das Modell als Begründung. Jeder andere Code wird dir gemeldet und sonst ignoriert (mit `"onFailure": "block"` blockiert er ebenfalls).
 
@@ -839,16 +933,22 @@ Ein Sprachserver ist ein Programm, das eine Programmiersprache versteht, wie es 
 
 Ein Server startet erst, wenn das Modell eine passende Datei anfasst. `brain doctor` prüft, ob die Programme gefunden werden.
 
-### Editor (VS Code)
+### Editor (VS Code, JetBrains)
 
-Die Erweiterung in [`vscode-extension/`](vscode-extension/README.md) verbindet VS Code und `brain`:
+Die Erweiterung in [`vscode-extension/`](vscode-extension/README.md) verbindet VS Code und `brain`. Sie liegt nicht im Marketplace. `npm run package:vscode` baut die Datei `vscode-extension/brain-vscode-0.1.0.vsix`, und `code --install-extension vscode-extension/brain-vscode-0.1.0.vsix` installiert sie. Mehr dazu in ihrer [README](vscode-extension/README.md#bauen-und-installieren).
 
 - **Auswahl:** Das Modell sieht, welche Datei offen ist und was du markiert hast; unter der Eingabe steht dann etwa „⧉ 12 lines selected in app.ts“.
 - **Änderungen:** Dateiänderungen erscheinen im Diff-Editor von VS Code. Dort nimmst du sie mit den Knöpfen „Accept change“ oder „Reject change“ an oder lehnst sie ab.
 - **Probleme:** Das Tool `ide_diagnostics` liefert die Probleme, die VS Code anzeigt.
 - **Befehle:** „brain: Start in terminal“ (Ctrl+Alt+Shift+B, auf dem Mac Cmd+Alt+Shift+B) startet `brain` im Terminal von VS Code und verbindet es. „brain: Insert file reference“ fügt `@datei#L10-20` für die Markierung ein. Die Einstellung `brain.command` legt fest, welcher Befehl gestartet wird, falls `brain` nicht im `PATH` liegt.
 
-In einem Terminal, das die Erweiterung geöffnet hat, verbindet sich `brain` von selbst. Aus einem anderen Terminal verbindet `brain --ide` oder `/ide`. Die Erweiterung lauscht nur auf `127.0.0.1` und verlangt einen Schlüssel, der in `~/.brain/ide/` liegt.
+Das Plugin in [`jetbrains-plugin/`](jetbrains-plugin/README.md) verbindet PhpStorm, IntelliJ IDEA, WebStorm und die anderen IDEs von JetBrains (ab Version 2023.3) mit `brain`. Es spricht dasselbe Protokoll wie die Erweiterung für VS Code. `npm run package:jetbrains` baut `jetbrains-plugin/brain-jetbrains-0.1.0.zip` (braucht ein JDK 17). Installiert wird es in der IDE unter *Settings → Plugins → ⚙ → Install Plugin from Disk…*. Mehr dazu in seiner [README](jetbrains-plugin/README.md).
+
+- **Änderungen:** Sie erscheinen in einem eigenen Diff-Fenster der IDE mit den Knöpfen „Accept“ und „Reject“.
+- **Probleme:** `ide_diagnostics` liefert die Fehler und Warnungen, die die IDE in geöffneten Dateien markiert hat.
+- **Befehle:** *Tools → brain → Start brain in Terminal* (Ctrl+Alt+Shift+B, auf dem Mac Cmd+Alt+Shift+B) startet `brain` im Terminal der IDE. *Insert File Reference* (auch im Kontextmenü des Editors) fügt `@datei#L10-20` ein. Den Startbefehl legst du unter *Settings → Tools → brain* fest.
+
+In einem Terminal, das die Erweiterung geöffnet hat, verbindet sich `brain` von selbst; beim JetBrains-Plugin gilt das für jedes Terminal des Projektfensters. Aus einem anderen Terminal verbindet `brain --ide` oder `/ide`. Erweiterung und Plugin lauschen nur auf `127.0.0.1` und verlangen einen Schlüssel, der in `~/.brain/ide/` liegt.
 
 ## Einstellungen
 
@@ -873,6 +973,10 @@ Die Namen der Schlüssel sind die von Claude Code, sodass sich dessen Einstellun
 | Schlüssel | Bedeutung |
 |---|---|
 | `model` | Modell statt dem des Profils |
+| `models.small`, `models.medium`, `models.large`, `models.image`, `models.voice` | Modelle für einzelne Arbeiten, siehe [Modelle für kleine, mittlere und große Arbeit](#modelle-für-kleine-mittlere-und-große-arbeit) |
+| `voice.enabled`, `voice.mode`, `voice.autoSubmit` | [Spracheingabe](#spracheingabe) |
+| `auditLog` | das [Protokoll](#protokoll) führen (Standard `true`) |
+| `claudeFiles` | welche Ordner von Claude Code mitgelesen werden: `project` (Standard), `all`, `off`, siehe [Dateien von Claude Code](#dateien-von-claude-code) |
 | `outputStyle` | [Ausgabestil](#ausgabestile-farben-und-benachrichtigungen) |
 | `effortLevel`, `alwaysThinkingEnabled` | wie gründlich das Modell nachdenkt (`none` … `max` oder `auto`); erweitertes Nachdenken von Anfang an (Alt+T schaltet es um) |
 | `language` | Sprache der Antworten, z. B. `"Deutsch"` (Standard: die Sprache, in der du schreibst) |
@@ -896,7 +1000,7 @@ Die Namen der Schlüssel sind die von Claude Code, sodass sich dessen Einstellun
 | `respectGitignore` | `false`: die `@`-Vervollständigung bietet auch Dateien an, die Git ignoriert (Standard `true`: sie lässt sie weg) |
 | `promptSuggestionEnabled` | nach jeder Antwort einen Vorschlag für deine nächste Nachricht machen. Er steht unter der leeren Eingabezeile, Tab übernimmt ihn. Jeder Vorschlag ist eine weitere, kurze Anfrage an das Modell (Standard `false`) |
 
-**Nur in der Config** (nicht in Dateien eines Projekts) stehen `profiles`, `default`, `search` ([Web](#web)), `mcpServers` ([MCP-Server](#mcp-server)), `lspServers` ([Sprachserver](#sprachserver-lsp)), `sandbox` ([Sandbox](#sandbox)), `subAgentDepth` ([Unter-Agenten](#unter-agenten)) und `worktree.baseRef` ([Worktrees](#worktrees)).
+**Nur in der Config** (nicht in Dateien eines Projekts) stehen `profiles`, `default`, `prices` und `priceList` ([Verbrauch und Kosten](#verbrauch-und-kosten)), `search` ([Web](#web)), `mcpServers` ([MCP-Server](#mcp-server)), `lspServers` ([Sprachserver](#sprachserver-lsp)), `sandbox` ([Sandbox](#sandbox)), `subAgentDepth` ([Unter-Agenten](#unter-agenten)) und `worktree.baseRef` ([Worktrees](#worktrees)).
 
 ### Einstellungen eines Projekts
 
@@ -916,9 +1020,40 @@ Ein Projekt kann eigene Einstellungen mitbringen, etwa Hooks und Regeln:
 
 Die Hooks laufen zusätzlich zu denen aus der Config; derselbe Hook an mehreren Stellen läuft nur einmal. Die Regeln kommen zu deinen hinzu.
 
-**Zustimmung.** Manches davon wirkt ohne Frage: Hooks führen Befehle aus, Regeln unter `allow` schalten Freigaben ab, und Skills des Projekts können sich mit `allowed-tools` selbst etwas erlauben. Deshalb fragt `brain` beim Start einmal, ob das gelten soll, und zeigt dabei jeden Hook, jede Regel und jeden solchen Skill. Bis du zustimmst, gelten aus den Dateien des Projekts weder Hooks noch `allow`-Regeln, `defaultMode`, `additionalDirectories`, `env`, `apiKeyHelper` oder `statusLine`. Die Zustimmung gilt für genau diese Fassung der Dateien; ändert sich eine, fragt `brain` erneut. Ohne Terminal wird nichts davon wirksam.
+**Zustimmung.** Manches davon wirkt ohne Frage:
+- Hooks führen Befehle aus, und Regeln unter `allow` schalten Freigaben ab.
+- Skills des Projekts können sich mit `allowed-tools` selbst etwas erlauben oder Hooks mitbringen.
+- Unter-Agenten des Projekts können einen Modus wie `bypassPermissions` oder `acceptEdits`, Hooks oder eigene MCP-Server mitbringen.
+- Manche Einstellungen schalten deine Schutzmaßnahmen ab oder entfernen, was du aufbewahrst.
+
+Deshalb fragt `brain` beim Start einmal, ob das gelten soll, und zeigt dabei alles davon.
+
+Bis du zustimmst, gilt aus den Dateien des Projekts nichts davon: keine Hooks, keine `allow`-Regeln und nicht `defaultMode`, `additionalDirectories`, `env`, `apiKeyHelper`, `statusLine`, `agent`, `cleanupPeriodDays`, `disableAllHooks` oder `auditLog: false`. Skills haben dann keine Hooks; Unter-Agenten keinen solchen Modus, keine Hooks und keine eigenen MCP-Server, nur die bereits eingerichteten mit Namen.
+
+Die Zustimmung gilt für genau diese Fassung der Dateien; ändert sich eine, fragt `brain` erneut. Ohne Terminal wird nichts davon wirksam.
+
+`autoMemoryDirectory` gilt aus einem Projekt nie, auch nicht mit Zustimmung (wie bei Claude Code): Dateien in diesem Ordner ändert das Modell ohne Frage.
+
+**Ohne eigene Hooks** (`disableAllHooks`, eine Richtlinie des Administrators oder `--bare`) bringen auch Skills und Unter-Agenten keine mit.
 
 Regeln unter `ask` und `deny` schränken nur ein. Sie gelten sofort, ohne Zustimmung.
+
+### Dateien von Claude Code
+
+Ein Projekt, das für Claude Code eingerichtet ist, bringt seine Dateien mit, und `brain` liest sie mit:
+
+| Ordner oder Datei | Wird zu |
+|---|---|
+| `.claude/agents/*.md` | eigenen [Unter-Agenten](#unter-agenten) |
+| `.claude/skills/<name>/SKILL.md`, `.claude/commands/*.md` | [Skills](#skills) und Befehlen |
+| `.claude/output-styles/*.md` | [Ausgabestilen](#ausgabestile-farben-und-benachrichtigungen) |
+| `.claude/rules/*.md` | [Regeln](#anweisungsdateien) |
+| `.claude/settings.json`, `.claude/settings.local.json` | Einstellungen des Projekts, unter denen aus `.brain/` |
+| `CLAUDE.md`, `.claude/CLAUDE.md`, `.mcp.json` | (las `brain` schon immer) |
+
+- **Vorrang:** Bei gleichem Namen gelten die Dateien in `.brain/`.
+- **Einstellungen:** Übernommen werden nur Schlüssel, die in `brain` dasselbe bedeuten: `permissions`, `hooks`, `outputStyle`, `language`, `statusLine`, `attribution` und ähnliche. Was nur bei Claude etwas heißt, bleibt weg, vor allem `model` (etwa `"opus"`), `env` und `apiKeyHelper`, die bei einem anderen Anbieter nicht funktionieren würden. Hooks und `allow`-Regeln brauchen wie die aus `.brain/` deine [Zustimmung](#einstellungen-eines-projekts). Tool-Namen von Claude Code (`Bash`, `Edit`, `TaskCreate` …) übersetzt `brain` in Regeln und Hook-Matchern.
+- **Deine eigenen:** Mit `"claudeFiles": "all"` liest `brain` auch `~/.claude/` (oder `CLAUDE_CONFIG_DIR`): `CLAUDE.md`, `rules/`, `agents/`, `skills/`, `commands/`, `output-styles/` und `settings.json`, jeweils unter den eigenen aus `~/.brain/`. `"claudeFiles": "off"` liest keine dieser Dateien.
 
 ### Ausgabestile, Farben und Benachrichtigungen
 
@@ -946,7 +1081,9 @@ Eine Sandbox ist ein abgeschotteter Bereich des Betriebssystems, in dem ein Prog
 
 - **Schreiben** können sie nur im Projektordner, im Temp-Ordner und in Ordnern aus `"sandbox": { "write": [ … ] }`.
 - **Netzwerk** haben sie keines, außer du erlaubst es mit `"sandbox": { "network": true }`.
-- **Geheimnisse** wie `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.azure`, `~/.kube`, `~/.docker`, `~/.config/gcloud`, `~/.config/gh`, `~/.netrc`, `~/.npmrc` und `~/.brain` sind für sie nicht lesbar.
+- **Geheimnisse** wie `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.azure`, `~/.kube`, `~/.docker`, `~/.config/gcloud`, `~/.config/gh`, `~/.netrc`, `~/.npmrc`, `~/.git-credentials`, `~/.pypirc`, `~/.claude`, `~/.claude.json` und `~/.brain` sind für sie nicht lesbar. Umgebungsvariablen, deren Name nach einem Geheimnis klingt (`…API_KEY`, `…TOKEN`, `…SECRET`, `…PASSWORD` …), sehen sie nicht.
+- **Geschützt im Projekt:** `.git`, `.brain`, `.claude`, `.vscode`, `.idea` und `.husky` können sie lesen, aber nicht ändern. Was dort liegt, läuft später außerhalb der Sandbox, etwa Git-Hooks oder die Einstellungen von `brain`.
+- **Abgeschottet (Linux):** Die Prozesse draußen sehen sie nicht. Sockets, über die sie Programme draußen erreichen könnten, sind verdeckt: Docker, der Session-Bus in `/run/user`, X11 und der SSH-Agent.
 - **Freigaben** entfallen für Befehle in der Sandbox. Braucht ein Befehl mehr, kann das Modell ihn außerhalb der Sandbox anfordern; dann wirst du wie gewohnt gefragt. Regeln unter `ask` und `deny` gelten trotzdem.
 
 | System | Technik |
@@ -966,6 +1103,18 @@ Die Sandbox gilt für das Tool `shell`. Dateiänderungen über `write_file` und 
 | `"sandbox": { "failIfUnavailable": true }` | `brain` startet nicht |
 
 So kann dieselbe Config auf einem Rechner mit und einem ohne Sandbox liegen.
+
+### Protokoll
+
+`brain` hält fest, was in einer Sitzung geschieht, damit sich später nachvollziehen lässt, wer was getan hat, etwa im Team oder bei der Fehlersuche:
+
+- jeder Tool-Aufruf (jeder Befehl, jede Dateiänderung, jeder Abruf) mit Ergebnis und Dauer, auch die der Unter-Agenten;
+- jede Entscheidung über eine Freigabe und wer sie traf (du, eine Regel, der Modus, ein Hook);
+- jede geänderte oder neue Datei;
+- Befehle, die du selbst mit `!` ausführst;
+- Beginn und Ende der Sitzung.
+
+Je Tag steht eine Datei in `~/.brain/audit/`, eine JSON-Zeile je Eintrag mit Zeit, Sitzung und Ordner. Lange Texte (etwa der Inhalt einer geschriebenen Datei) sind nach 300 Zeichen abgeschnitten, damit nicht ganze Dateien im Protokoll landen. `/audit` zeigt die letzten Einträge der Sitzung. Alte Tage entfernt `brain` wie alte Gespräche nach `cleanupPeriodDays` (Standard 30). `"auditLog": false` oder `BRAIN_AUDIT_LOG=0` schalten das Protokoll ab.
 
 ### Richtlinien eines Administrators
 
@@ -1080,7 +1229,7 @@ Wo Claude Code eine Option hat, heißt sie in `brain` genauso; dazu kommen eigen
 | `--bare` | nichts, was `brain` von selbst findet: keine Hooks, Plugins, Skills, Anweisungsdateien, Notizen, Projekteinstellungen, Sprachserver; MCP nur aus `--mcp-config` |
 | `--safe-mode` | nichts vom Projekt oder von Plugins, das von selbst läuft |
 | `-w, --worktree [name]` | die Sitzung in einem eigenen Git-Worktree führen, siehe [Worktrees](#worktrees) |
-| `--ide` | mit dem Editor verbinden, siehe [Editor](#editor-vs-code) |
+| `--ide` | mit dem Editor verbinden, siehe [Editor](#editor-vs-code-jetbrains) |
 | `--init`, `--init-only`, `--maintenance` | die Hooks für `Setup` ausführen (`--init-only`: und beenden) |
 | **Einmal-Modus** | siehe [Skripte und Automatisierung](#skripte-und-automatisierung) |
 | `-p, --print <prompt>` | einmal antworten und beenden |
@@ -1101,12 +1250,12 @@ Wo Claude Code eine Option hat, heißt sie in `brain` genauso; dazu kommen eigen
 |---|---|
 | `brain [optionen] [prompt]` | eine Sitzung starten, auf Wunsch mit erster Nachricht |
 | `brain -p "prompt" [optionen]` | einmal antworten und beenden |
-| `brain config [add]`, `list`, `path`, `default <name>`, `remove <name>` | [Profile](#profile) anlegen und verwalten |
+| `brain config [add]`, `list`, `path`, `check [name]`, `keychain`, `default <name>`, `remove <name>` | [Profile](#profile) anlegen und verwalten; [prüfen, was ein Modell kann](#was-das-modell-kann); Schlüssel in den [Schlüsselbund](#schlüssel-im-schlüsselbund) verschieben |
 | `brain mcp list`, `add`, `login`, `logout`, `remove` | [MCP-Server](#mcp-server) verwalten (`brain mcp help`) |
 | `brain plugin …` | [Plugins](#plugins) verwalten (`brain plugin help`) |
 | `brain doctor` | prüfen, ob alles funktioniert |
 | `brain purge [--all] [--yes]` | gespeicherte Gespräche und Eingabeverlauf löschen |
-| `brain usage` | bisher verbrauchte Tokens, siehe [Token-Verbrauch](#token-verbrauch) |
+| `brain usage [today\|week\|month\|all]` | Tokens und Kosten, siehe [Verbrauch und Kosten](#verbrauch-und-kosten) |
 
 **`brain doctor`** (in der Sitzung `/doctor`) prüft Node.js, Config und Profil, ob der Anbieter antwortet und das Modell kennt, Projekteinstellungen, Richtlinien, Tastenbelegung, Shell, Git, Sandbox, `pdftoppm`, Editor, Sprachserver und MCP-Server, und sagt, was zu tun ist.
 
@@ -1128,8 +1277,10 @@ Die Namen sind meist die von Claude Code. In Klammern stehen weitere Namen für 
 | `/copy [n]` | die letzte (oder n-letzte) Antwort in die Zwischenablage |
 | `/compact [schwerpunkt]` | das Gespräch zusammenfassen, um Kontext freizugeben |
 | `/context` | was das Modell über diesen Rechner erfährt und wie voll sein Kontext ist |
-| `/usage` (`/cost`, `/stats`) | verbrauchte Tokens |
-| `/status` | Version, Modell, Sitzung, geladene Einstellungen und Dateien |
+| `/usage [today\|week\|month\|all]` (`/cost`, `/stats`) | verbrauchte Tokens und was sie gekostet haben, siehe [Verbrauch und Kosten](#verbrauch-und-kosten) |
+| `/voice [hold\|tap\|off]` | [Spracheingabe](#spracheingabe) ein- und ausschalten |
+| `/audit` | was diese Sitzung getan hat, siehe [Protokoll](#protokoll) |
+| `/status` | Version, Modell, welches Modell welche Arbeit macht, Sitzung, geladene Einstellungen und Dateien |
 | `/btw <frage>` | eine Frage nebenbei; sie wird nicht Teil des Gesprächs |
 | `/recap` | kurz zusammenfassen, wo das Gespräch steht |
 | `/goal [bedingung]` | das Modell arbeitet weiter, bis die Bedingung erfüllt ist (höchstens achtmal in Folge von selbst); ohne Argument zeigt es das Ziel, `/goal clear` (oder `off`, `none`, `stop`) löscht es |
@@ -1185,6 +1336,7 @@ Die Namen sind meist die von Claude Code. In Klammern stehen weitere Namen für 
 | Ctrl+B | einen laufenden Befehl oder Unter-Agenten in den Hintergrund schieben; das Modell arbeitet weiter |
 | Ctrl+X Ctrl+K | die Unter-Agenten im Hintergrund stoppen |
 | Ctrl+V, unter Windows Alt+V | ein Bild aus der Zwischenablage einfügen, siehe [Bilder](#bilder) |
+| Leertaste (halten oder antippen) | mit eingeschalteter [Spracheingabe](#spracheingabe), in leerer Zeile: aufnehmen |
 | Ctrl+Z | `brain` anhalten (macOS, Linux); `fg` setzt fort |
 
 - **Eigene Belegung:** Die Belegung lässt sich in `~/.brain/keybindings.json` ändern, im Format von Claude Code; `/keybindings` öffnet die Datei. Ctrl+C und Ctrl+D lassen sich nicht ändern.
@@ -1197,9 +1349,14 @@ Die Namen sind meist die von Claude Code. In Klammern stehen weitere Namen für 
 |---|---|
 | `BRAIN_PROFILE`, `BRAIN_PROVIDER`, `BRAIN_MODEL`, `BRAIN_BASE_URL`, `BRAIN_API_KEY` | wie die gleichnamigen Optionen, siehe [Vorrang](#vorrang) |
 | `BRAIN_CONFIG_DIR` | verlegt den Ordner `~/.brain` |
+| `BRAIN_PRICE_LIST_URL` | eine andere [Preisliste](#verbrauch-und-kosten) im Format von LiteLLM, oder `off` für keine |
+| `BRAIN_AUDIT_LOG=0` | kein [Protokoll](#protokoll) führen |
+| `BRAIN_TASK_LIST_ID` (auch `CLAUDE_CODE_TASK_LIST_ID`) | eine [Aufgabenliste](#tools), die sich Sitzungen teilen |
+| `BRAIN_ENABLE_TASKS=0` (auch `CLAUDE_CODE_ENABLE_TASKS=0`) | `todo_write` statt der Task-Tools |
+| `CLAUDE_CONFIG_DIR` | wo die eigenen Dateien von Claude Code liegen, mit `"claudeFiles": "all"` (Standard `~/.claude`) |
 | `BRAIN_NO_BROWSER=1` | `brain mcp login` zeigt die Anmeldeadresse nur an, statt den Browser zu öffnen |
 | `BRAIN_KEY_REPORTING=off` | das Terminal nicht um das kitty-Tastaturprotokoll bitten, siehe [Tasten](#tasten) |
-| `BRAIN_IDE_PORT` | setzt die VS-Code-Erweiterung in ihrem Terminal; `brain` verbindet sich dann von selbst |
+| `BRAIN_IDE_PORT` | setzt die VS-Code-Erweiterung in ihrem Terminal, das JetBrains-Plugin in jedem Terminal des Projektfensters; `brain` verbindet sich dann von selbst |
 | `NO_COLOR=1` | keine Farben |
 | `VISUAL`, `EDITOR` | der Editor für Ctrl+G und `/memory` |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `AZURE_API_KEY` | Schlüssel, wenn das Profil keinen `apiKey` hat |
@@ -1224,7 +1381,10 @@ Unter Windows liegt der Ordner in `%USERPROFILE%\.brain`; `BRAIN_CONFIG_DIR` ver
 | `sessions/` | die gespeicherten Gespräche |
 | `checkpoints/` | die Checkpoints der Gespräche |
 | `history.json` | die letzten 500 Eingaben, für die Pfeiltasten |
-| `usage.json` | der Token-Zähler über alle Sitzungen |
+| `usage.json` | der Zähler der Tokens und Kosten, insgesamt und je Tag und Modell |
+| `prices.json` | die zuletzt geladene [Preisliste](#verbrauch-und-kosten) |
+| `tasks/` | die [Aufgabenlisten](#tools), je Gespräch oder geteilter Liste ein Ordner |
+| `audit/` | das [Protokoll](#protokoll), eine Datei je Tag |
 | `mcp-auth.json` | Anmeldungen bei MCP-Servern |
 | `plugins/` | installierte Plugins und Marktplätze; darin `secrets.json` (geheime Antworten) und `data/` (Daten der Plugins) |
 | `ide/` | die Schlüssel für die Verbindung zum Editor |
@@ -1249,27 +1409,35 @@ Gespräche und Eingaben liegen dort unverschlüsselt.
 | `.brain/output-styles/` | Ausgabestile des Projekts |
 | `.brain/worktrees/` | Git-Worktrees (nicht in der Versionsverwaltung) |
 | `.worktreeinclude` | ignorierte Dateien, die in neue Worktrees kopiert werden |
+| `.claude/…` | Dateien von Claude Code, die `brain` mitliest, siehe [Dateien von Claude Code](#dateien-von-claude-code) |
 
 ## Grenzen
 
 **Bewusst anders als Claude Code**
 
-- **Dateien von Claude Code** in `.claude/` (Skills, Unter-Agenten, Einstellungen) liest `brain` nicht von selbst; es hat dafür `.brain/`. Kopierst du sie dorthin, werden die Tool-Namen übersetzt. Nur `CLAUDE.md` (auch `.claude/CLAUDE.md`, `CLAUDE.local.md`) wird als Ersatz für `AGENTS.md` gelesen.
-- **Kosten:** `brain` kennt die Preise der Anbieter nicht; es zählt Tokens (`/usage`), und `total_cost_usd` ist im JSON immer 0.
-- **Aufgabenliste:** Das Modell führt sie mit `todo_write`, nicht mit den Task-Tools neuerer Claude-Code-Versionen; die Funktion ist dieselbe.
+- **Einstellungen von Claude Code** übernimmt `brain` nur, soweit sie bei einem anderen Anbieter dasselbe bedeuten; `model`, `env` und `apiKeyHelper` daraus bleiben weg, siehe [Dateien von Claude Code](#dateien-von-claude-code).
+- **Kosten** kennt `brain` aus einer öffentlichen Preisliste; für ein Modell, das dort fehlt und für das du keinen Preis einträgst, bleiben sie unbekannt und zählen im JSON als 0.
+- **Spracheingabe:** Bei Claude Code schreiben Anthropics Server mit; bei `brain` das Sprachmodell, das du einträgst, oder ein Modell, das Audio annimmt.
 - **`PermissionRequest`-Hooks** können erlauben oder ablehnen, aber keine andere Eingabe für das Tool vorgeben; das geht mit `PreToolUse`.
 - **Unter-Agenten im Hintergrund:** Eigene Unter-Agenten laufen nicht von selbst im Hintergrund, sondern nur mit `background: true` oder wenn das Modell es verlangt. Ebenso wartet ein Skill mit `context: fork` auf seinen Unter-Agenten, solange nicht `background: true` gesetzt ist. Modelle, die diesen Ablauf nicht kennen, kommen mit dem direkten Ergebnis zuverlässiger zurecht.
 - **`--agent`:** Ein Unter-Agent, mit dem die ganze Sitzung läuft, kann sich nicht selbst `bypassPermissions` geben.
 - **Kein Rückgängig für Shell-Befehle** (wie bei Claude Code): Checkpoints erfassen nur, was die Datei-Tools ändern.
 - **Sandbox unter Windows:** gibt es nicht, wie bei Claude Code; in WSL 2 läuft die Linux-Variante.
+- **Kein Vertrauens-Dialog für den ganzen Ordner:** Claude Code fragt beim ersten Start in einem Ordner, ob du ihm vertraust. `brain` fragt nur, wenn ein Projekt etwas mitbringt, das von selbst wirkt (siehe [Zustimmung](#einstellungen-eines-projekts)), und zeigt dann genau das.
+- **Ausgabe von außen** (Antworten des Modells, Ausgaben von Tools und Befehlen, Fehlermeldungen von Servern) erscheint mit sichtbar gemachten Steuerzeichen: `^[` statt Escape, `^M` statt eines einzelnen Wagenrücklaufs, `<U+202E>` statt eines Zeichens, das die Schreibrichtung umkehrt. So kann keine Ausgabe die Zwischenablage schreiben, den Fenstertitel ändern oder einen Befehl in der Freigabe anders aussehen lassen, als er ist.
 
-**Nicht übertragbar**, weil es bei Claude Code ein Konto oder einen Dienst von Anthropic braucht: Anmelden, Gespräche in der Cloud und ihr Fortsetzen auf anderen Geräten, Fernsteuerung, Claude in Chrome, Artifacts, der Berater-Modus, Auto- und Fast-Mode, Spracheingabe, Desktop- und Mobil-Apps, die GitHub- und Slack-App, geplante Aufgaben in der Cloud, Ultrareview, Guthaben, Datenschutz-Einstellungen des Kontos, Richtlinien von einem Server, Teams aus mehreren Agenten-Sitzungen.
+**Nicht übertragbar**, weil es bei Claude Code ein Konto oder einen Dienst von Anthropic braucht: Anmelden, Gespräche in der Cloud und ihr Fortsetzen auf anderen Geräten, Fernsteuerung, Claude in Chrome, Artifacts, der Berater-Modus, Auto- und Fast-Mode, Desktop- und Mobil-Apps, die GitHub- und Slack-App, geplante Aufgaben in der Cloud, Ultrareview, Guthaben, Datenschutz-Einstellungen des Kontos, Richtlinien von einem Server, Teams aus mehreren Agenten-Sitzungen.
 
 **Nicht auf jedem System geprüft**
 
-- **macOS:** Es gab keinen Mac zum Testen. Ungeprüft sind dort die Sandbox (`sandbox-exec`), die verwalteten Einstellungen (`com.brain-cli.brain`), Ctrl+Z und die Benachrichtigungen.
+- **macOS:** Es gab keinen Mac zum Testen. Ungeprüft sind dort die Sandbox (`sandbox-exec`, mit den neuen Regeln für geschützte Projektordner und dem Entfernen geheimer Umgebungsvariablen), die verwalteten Einstellungen (`com.brain-cli.brain`), Ctrl+Z und die Benachrichtigungen. Die Sandbox unter macOS verhindert außerdem nicht, dass ein Befehl über Mach-Dienste des Systems ein Programm draußen startet (etwa `open -a Terminal`).
 - **Terminals:** geprüft in einem nachgebildeten Terminal unter Windows und Linux, nicht in echtem iTerm2, kitty, Ghostty oder WezTerm.
-- **VS Code:** Die Erweiterung ist gegen eine nachgebildete VS-Code-Schnittstelle getestet, nicht in einem echten VS Code. JetBrains-IDEs werden nicht unterstützt.
+- **VS Code:** Die Erweiterung ist gegen eine nachgebildete VS-Code-Schnittstelle getestet. Der Compiler prüft, dass sie zur echten API von VS Code 1.85 passt, und die `.vsix` ließ sich in VS Code 1.146 installieren. In einem laufenden VS-Code-Fenster ist sie noch nicht ausprobiert.
+- **JetBrains:** Die Logik des Plugins ist ohne IDE getestet, und brains echter Client spricht in `test/int-ide-jetbrains.test.ts` mit seinem Server. Der Plugin Verifier meldet es als kompatibel mit PhpStorm 2023.3.8 und 2026.3.0.1. In einem laufenden IDE-Fenster ist es noch nicht ausprobiert; was das heißt, steht in seiner [README](jetbrains-plugin/README.md#was-geprüft-ist-und-was-nicht).
+- **Spracheingabe:** Halten, Antippen, Mitschreiben und das Einfügen sind mit einem nachgebildeten Aufnahmeprogramm getestet. Das Aufnahmeskript für Windows ist geprüft, soweit es ohne Aufnahme geht (es öffnet das Audiogerät und schließt es wieder); eine echte Aufnahme vom Mikrofon ist ungetestet, ebenso arecord, SoX und ffmpeg unter Linux und macOS.
+- **Schlüsselbund:** Das Lesen aus der Anmeldeinformationsverwaltung von Windows ist echt geprüft, das Schreiben dort und die Schlüsselbunde von macOS und Linux nur mit nachgebildeten Programmen.
+- **Bilder erstellen und Mitschreiben** sind gegen nachgebaute Server im Format von OpenAI getestet, nicht gegen echte Bild- oder Sprachmodelle; ebenso die Prüfung, was ein Modell kann, für Bilder von Gemini.
+- **Preise:** Die Namen, unter denen die Preisliste ein Modell führt, rät `brain` aus Anbieter und Adresse; trifft es keinen, bleibt der Preis unbekannt (`?`).
 - **Sprachserver:** geprüft mit dem TypeScript-Server; andere (pyright, gopls, rust-analyzer …) sollten funktionieren, sind aber ungetestet.
 - **Bedrock:** geprüft gegen einen nachgebauten Bedrock-Server (Aufbau der Anfrage, Anmelde-Header, Antwort-Stream, Tool-Aufrufe), nicht gegen ein echtes AWS-Konto.
 - **PDF:** kein OCR; gescannte Seiten bekommt das Modell nur als Bild, und nur mit `pdftoppm`. Unter Node.js 20 ist das Lesen von PDFs nur mit einer Nachbildung getestet, nicht in einer echten Node-20-Umgebung.
@@ -1278,15 +1446,24 @@ Gespräche und Eingaben liegen dort unverschlüsselt.
 
 ```bash
 npm install         # Abhängigkeiten installieren und bauen
-npm run build       # TypeScript aus src/ nach dist/ übersetzen
+npm run build       # TypeScript aus src/ nach dist/ und die VS-Code-Erweiterung nach vscode-extension/out/ übersetzen
 npm test            # bauen und alle Tests ausführen (Vitest)
-npm run typecheck   # Quellcode und Tests mit den strengen Einstellungen von tsconfig.json prüfen
+npm run typecheck   # Quellcode, Erweiterung und Tests mit den strengen Einstellungen von tsconfig.json prüfen
 npm run coverage    # bauen, alle Tests ausführen und die Testabdeckung messen; Bericht in coverage/
+npm run package:vscode  # die VS-Code-Erweiterung als .vsix packen (braucht Node.js 22)
+npm run package:jetbrains  # das JetBrains-Plugin testen und als .zip packen (braucht ein JDK 17)
 ```
 
-- **Abdeckung:** Die Tests müssen den Code in `src/` vollständig abdecken: Anweisungen, Zweige, Funktionen und Zeilen zu 100 %. `npm run coverage` schlägt fehl, wenn es weniger ist. Gemessen wird nur, was im Testprozess selbst läuft. Deshalb nehmen Terminal (`TerminalIO`) und Programmstart (`main(argv, io)` in `src/main.ts`) ihre Ein- und Ausgabe als Parameter. Ausgenommen ist nur `src/cli.ts`: Die drei Zeilen rufen `main` auf und laufen nur als eigener Prozess.
-- **Typen:** `tsconfig.json` ist streng (`strict` und zusätzlich `noUncheckedIndexedAccess`, `noUnusedLocals`, `noUnusedParameters`, `noImplicitReturns`, `noFallthroughCasesInSwitch`, `noImplicitOverride`). `tsconfig.test.json` prüft die Tests mit denselben Einstellungen. Weder Quellcode noch Tests verwenden `any`.
-- **Wo die Tests liegen:** in `test/` (`*.test.ts`), gemeinsame Hilfen in `test/helpers.ts` und `test/support/`. Die Tests der VS-Code-Erweiterung liegen ebenfalls dort (`int-ide-*.test.ts`).
+- **Abdeckung:** Die Tests müssen den Code in `src/` und in `vscode-extension/src/` vollständig abdecken: Anweisungen, Zweige, Funktionen und Zeilen zu 100 %. `npm run coverage` schlägt fehl, wenn es weniger ist.
+  - Gemessen wird nur, was im Testprozess selbst läuft. Deshalb nehmen Terminal (`TerminalIO`) und Programmstart (`main(argv, io)` in `src/main.ts`) ihre Ein- und Ausgabe als Parameter.
+  - Die Erweiterung bekommt die VS-Code-API übergeben. In den Tests zeigt das Modul `vscode` auf einen Nachbau (`test/support/vscode-module.ts`, eingetragen in `vitest.config.ts`).
+  - Ausgenommen ist nur `src/cli.ts`: Die drei Zeilen rufen `main` auf und laufen nur als eigener Prozess.
+  - Das JetBrains-Plugin ist in Kotlin geschrieben und hat eigene Tests (JUnit 5). Kover verlangt dort ebenfalls 100 % der Zeilen und Zweige; ausgenommen ist nur der dünne Adapter zur IDE, siehe [seine README](jetbrains-plugin/README.md#testabdeckung).
+- **Typen:** `tsconfig.json` ist streng (`strict` und zusätzlich `noUncheckedIndexedAccess`, `noUnusedLocals`, `noUnusedParameters`, `noImplicitReturns`, `noFallthroughCasesInSwitch`, `noImplicitOverride`).
+  - Die Erweiterung wird mit denselben Einstellungen übersetzt (`vscode-extension/tsconfig.json`), und zwar gegen die API von VS Code 1.85, der ältesten Version, die ihr Manifest erlaubt.
+  - `tsconfig.test.json` prüft Quellcode, Erweiterung und Tests zusammen.
+  - Weder Quellcode noch Tests verwenden `any`.
+- **Wo die Tests liegen:** in `test/` (`*.test.ts`), gemeinsame Hilfen in `test/helpers.ts` und `test/support/`. Die Tests der VS-Code-Erweiterung liegen ebenfalls dort (`int-ide-*.test.ts`). `int-ide-jetbrains.test.ts` läuft nur, wenn das JetBrains-Plugin gebaut ist (`npm run package:jetbrains`) und Java da ist, und überspringt sich sonst.
 - **Ohne Netz:** Die Tests starten einen nachgebauten OpenAI-kompatiblen Server, einen nachgebauten Bedrock-Server, kleine MCP-Server und einen Anmelde-Server. Sie brauchen weder Netz noch API-Key und schreiben nie in das echte `~/.brain`, sondern in einen Wegwerf-Ordner (`BRAIN_CONFIG_DIR`).
 - **Voraussetzungen einzelner Tests:** Die Tests für Worktrees und für Plugins aus Git-Repositorys brauchen ein installiertes Git. Die Sandbox-Tests laufen nur unter Linux mit installiertem bubblewrap und überspringen sich sonst. Der Test für die Richtlinien eines Administrators läuft nur in einem Wegwerf-Container als root und für sich allein, weil er in `/etc/brain` schreibt: `BRAIN_TEST_POLICY=1 npx vitest run test/policy.container.test.ts`.
 - **CI:** `.github/workflows/ci.yml` führt `npm run typecheck` und `npm run coverage` unter Linux, macOS und Windows mit Node.js 20 und 22 aus.

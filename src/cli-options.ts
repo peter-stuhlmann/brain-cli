@@ -12,13 +12,14 @@ Usage:
   brain [options] [prompt]        start an interactive session (optionally with a first prompt)
   brain -p "prompt" [options]     answer once and exit (stdin is added to the prompt when piped)
   brain config                    create a profile
-  brain config list|path|default <name>|remove <name>
+  brain config list|path|check [name]|keychain|default <name>|remove <name>
   brain mcp list|add|login|logout|remove
                                   manage MCP servers (see: brain mcp help)
   brain plugin list|install|…     manage plugins (see: brain plugin help)
   brain doctor                    check that everything brain needs works
   brain purge [--all] [--yes]     remove saved conversations and input history (--all: also token counts and agreements)
-  brain usage                     show the tokens used so far
+  brain usage [today|week|month|all]
+                                  show the tokens used and what they cost
 
 Model:
       --profile <name>             profile from the config file

@@ -2,7 +2,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { bwrapArgs, detectSandbox, onPath, planSandbox, sandboxWrapper, seatbeltProfile, writableDirs, type SandboxProbe } from '../src/sandbox.js';
+import { bwrapArgs, detectSandbox, onPath, planSandbox, sandboxWrapper, seatbeltProfile, secretVariables, writableDirs, type SandboxProbe } from '../src/sandbox.js';
 import { useScratch } from './support/cfg-files.js';
 
 const scratch = useScratch('brain-cfg-sandbox-');
@@ -112,6 +112,18 @@ describe('seatbeltProfile', () => {
     expect(profile.endsWith('(deny network*)')).toBe(true);
     expect(seatbeltProfile(project, { network: true }, home)).not.toContain('(deny network*)');
   });
+
+  it("keeps the project's Git and settings folders unwritable, after the rule that lets the project be written", () => {
+    const project = scratch.folder('guarded');
+    scratch.folder('guarded', '.git');
+    scratch.folder('guarded', '.brain');
+    const lines = seatbeltProfile(project, {}, scratch.folder('nobody')).split('\n');
+    const quoted = (path: string) => `"${path.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+    const git = lines.indexOf(`(deny file-write* (subpath ${quoted(real(join(project, '.git')))}))`);
+    expect(git).toBeGreaterThan(lines.findIndex((line) => line.startsWith('(allow file-write*')));
+    expect(lines).toContain(`(deny file-write* (subpath ${quoted(real(join(project, '.brain')))}))`);
+    expect(lines.join('\n')).not.toContain('.claude');
+  });
 });
 
 describe('bwrapArgs', () => {
@@ -120,25 +132,52 @@ describe('bwrapArgs', () => {
     scratch.folder('home', '.aws');
     scratch.write('home/.npmrc', 'token');
     const project = scratch.folder('project');
-    const args = bwrapArgs(project, { write: [scratch.at('missing')] }, home);
+    const args = bwrapArgs(project, { write: [scratch.at('missing')] }, home, {});
     expect(args.slice(0, 7)).toEqual(['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc']);
     expect(args.join(' ')).toContain(`--bind ${real(project)} ${real(project)}`);
     expect(args).not.toContain(scratch.at('missing'));
     expect(args.join(' ')).toContain(`--tmpfs ${join(home, '.aws')}`);
     expect(args.join(' ')).toContain(`--ro-bind /dev/null ${join(home, '.npmrc')}`);
-    expect(args.slice(-5)).toEqual(['--unshare-net', '--die-with-parent', '--new-session', '--chdir', real(project)]);
+    expect(args.slice(-7)).toEqual(['--unshare-net', '--unshare-pid', '--unshare-ipc', '--die-with-parent', '--new-session', '--chdir', real(project)]);
     expect(bwrapArgs(project, { network: true }, home)).not.toContain('--unshare-net');
+  });
+
+  it("lays the project's Git and settings folders read-only over the writable project, and covers sockets that lead outside", () => {
+    const project = scratch.folder('guarded-linux');
+    scratch.folder('guarded-linux', '.git');
+    const agent = scratch.write('agent.sock', '');
+    const runtime = scratch.folder('runtime');
+    const args = bwrapArgs(project, {}, scratch.folder('nobody-linux'), { SSH_AUTH_SOCK: agent });
+    const text = args.join(' ');
+    const git = real(join(project, '.git'));
+    expect(text.indexOf(`--ro-bind ${git} ${git}`)).toBeGreaterThan(text.indexOf(`--bind ${real(project)}`));
+    expect(text).toContain(`--ro-bind /dev/null ${agent}`);
+    expect(text).not.toContain(runtime);
+    expect(bwrapArgs(project, {}, scratch.folder('nobody-linux'), {}).join(' ')).not.toContain(agent);
   });
 });
 
 describe('sandboxWrapper', () => {
   it('runs the shell inside bubblewrap or sandbox-exec', () => {
     const project = scratch.folder('project');
-    const bwrap = sandboxWrapper('bwrap', project)('/bin/sh', ['-c', 'ls']);
+    const bwrap = sandboxWrapper('bwrap', project, {}, {})('/bin/sh', ['-c', 'ls']);
     expect(bwrap.file).toBe('bwrap');
     expect(bwrap.args.slice(-3)).toEqual(['/bin/sh', '-c', 'ls']);
-    expect(bwrap.args).toEqual([...bwrapArgs(project), '/bin/sh', '-c', 'ls']);
-    const seatbelt = sandboxWrapper('seatbelt', project, { network: true })('/bin/zsh', ['-c', 'ls']);
+    expect(bwrap.args).toEqual([...bwrapArgs(project, {}, undefined, {}), '/bin/sh', '-c', 'ls']);
+    const seatbelt = sandboxWrapper('seatbelt', project, { network: true }, {})('/bin/zsh', ['-c', 'ls']);
     expect(seatbelt).toEqual({ file: '/usr/bin/sandbox-exec', args: ['-p', seatbeltProfile(project, { network: true }), '/bin/zsh', '-c', 'ls'] });
+    expect(sandboxWrapper('bwrap', project)('/bin/sh', []).args).toEqual([...bwrapArgs(project), '/bin/sh']);
+  });
+
+  it('keeps environment variables with secrets from the commands', () => {
+    const project = scratch.folder('project');
+    const env = { OPENAI_API_KEY: 'k', GITHUB_TOKEN: 't', DB_PASSWORD: 'p', PATH: '/bin', HOME: '/home/me' };
+    expect(secretVariables(env)).toEqual(['DB_PASSWORD', 'GITHUB_TOKEN', 'OPENAI_API_KEY']);
+    const args = bwrapArgs(project, {}, scratch.folder('home'), env).join(' ');
+    expect(args).toContain('--unsetenv DB_PASSWORD --unsetenv GITHUB_TOKEN --unsetenv OPENAI_API_KEY');
+    expect(args).not.toContain('PATH');
+    const seatbelt = sandboxWrapper('seatbelt', project, {}, env)('/bin/zsh', ['-c', 'env']);
+    expect(seatbelt.args.slice(2)).toEqual(['/usr/bin/env', '-u', 'DB_PASSWORD', '-u', 'GITHUB_TOKEN', '-u', 'OPENAI_API_KEY', '/bin/zsh', '-c', 'env']);
+    expect(secretVariables()).toEqual(secretVariables(process.env));
   });
 });

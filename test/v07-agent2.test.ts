@@ -372,7 +372,7 @@ describe('fields of sub-agent definitions', () => {
       source: 'flag',
       file: '--agents',
       tools: ['read_file', 'shell', 'shell_output', 'shell_stop'],
-      model: undefined, // a short Claude name means the model of the session
+      model: 'sonnet', // a short Claude name stands for a size (model-tiers.ts)
       permissionMode: 'acceptEdits',
       effort: 'high',
       maxTurns: 5,
@@ -406,8 +406,8 @@ describe('fields of skills', () => {
     expect([model.requests[2]!.body.model, model.requests[2]!.body.reasoning_effort]).toEqual(['m', undefined]);
   });
 
-  it('a short Claude name as model means the model of the session', () => {
-    expect(skillFile('s', 'model: sonnet').model).toBeUndefined();
+  it('a short Claude name as model is kept as a size; "inherit" means the model of the session', () => {
+    expect(skillFile('s', 'model: sonnet').model).toBe('sonnet');
     expect(skillFile('s', 'model: inherit').model).toBeUndefined();
   });
 

@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import type { ClaudeFolders } from './claude-files.js';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { configDir } from './config.js';
 import { instructionsFor, loadInstructions, type InstructionFile, type InstructionOptions, type Instructions } from './instructions.js';
@@ -79,6 +80,8 @@ export interface MemoryOptions {
   memoryDir?: string;
   /** Told whenever a file is given to the model, for the hook "InstructionsLoaded". */
   onLoaded?: (item: InstructionFile, reason: 'session_start' | 'nested_traversal' | 'path_glob_match') => void;
+  /** Claude Code's folders that are read as well (see claude-files.ts). */
+  claude?: ClaudeFolders;
 }
 
 /** The standing instructions of a session, and what is added to them while the model works. */
@@ -98,7 +101,7 @@ export class StandingInstructions {
 
   private readOptions(): InstructionOptions {
     const trusted = trustedImports();
-    return { userDir: configDir(), managedDir: this.memory.managedDir, allowImport: (file) => trusted.has(resolve(file)) };
+    return { userDir: configDir(), managedDir: this.memory.managedDir, allowImport: (file) => trusted.has(resolve(file)), claude: this.memory.claude };
   }
 
   /** Reads the files again, e.g. after they were edited (/memory) or the session moved to another folder. */

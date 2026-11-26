@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs';
+import type { ClaudeFolders } from './claude-files.js';
 import { basename, join } from 'node:path';
 import { toolNames } from './compat.js';
 import { asEffort, configDir, type Effort, type ResolvedProfile } from './config.js';
@@ -140,8 +141,8 @@ function agentFields(fields: Fields, raw: Record<string, unknown>): Partial<Agen
     // Tool names may be written the way Claude Code writes them ("Read", "Bash").
     tools: toolNames(asList(fields.tools)),
     disallowedTools: toolNames(asList(fields.disallowedTools)),
-    // The short names of Claude models mean nothing at another provider: the model of the session is used.
-    model: model && !/^(inherit|sonnet|opus|haiku|fable)$/i.test(model) ? model : undefined,
+    // "inherit" is the model of the session; a size, or Claude Code's names for one, is kept (see model-tiers.ts).
+    model: model && !/^inherit$/i.test(model) ? model : undefined,
     profile: asText(fields.profile),
     maxTurns: Number.isInteger(turns) && turns > 0 ? turns : undefined,
     background: asText(fields.background) === 'true' || undefined,
@@ -201,6 +202,7 @@ export function loadAgents(
   cwd: string,
   resolve?: (profile: string) => ResolvedProfile,
   plugins: Array<{ name: string; root: string }> = [],
+  claude: ClaudeFolders = {},
 ): { agents: AgentDefinition[]; problems: string[] } {
   const found = new Map<string, AgentDefinition>();
   const problems: string[] = [];
@@ -216,7 +218,10 @@ export function loadAgents(
       return [];
     }
   };
-  for (const { file, source, prefix, plugin } of [...fromPlugins, ...fromFolder(userAgentsDir(), 'user'), ...fromFolder(projectAgentsDir(cwd), 'project')]) {
+  // Those of Claude Code's folders before brain's own, so that brain's of the same name win.
+  const claudeUser = claude.user ? fromFolder(join(claude.user, 'agents'), 'user') : [];
+  const claudeProject = claude.project ? fromFolder(join(claude.project, 'agents'), 'project') : [];
+  for (const { file, source, prefix, plugin } of [...fromPlugins, ...claudeUser, ...fromFolder(userAgentsDir(), 'user'), ...claudeProject, ...fromFolder(projectAgentsDir(cwd), 'project')]) {
     try {
       const text = readFileSync(file, 'utf8');
       const parsed = parseAgentFile(plugin ? fillUserConfig(text, plugin) : text, file);

@@ -1,6 +1,7 @@
 import { ConfigError, configPath, loadConfig, saveConfig, type Config, type McpServer } from './config.js';
-import { describeTarget, expandEnv, McpHub, promptUsage, readProjectServers, type ConfiguredServer, type McpSource, type McpStatus } from './mcp.js';
+import { describeTarget, expandEnv, isProjectTrusted, McpHub, promptUsage, readProjectServers, type ConfiguredServer, type McpSource, type McpStatus } from './mcp.js';
 import { openInBrowser, signIn, signOut } from './mcp-auth.js';
+import { serverRefusal, type Policy } from './policy.js';
 import { truncate } from './text.js';
 import { GLYPH, pc, theme, type Terminal } from './ui.js';
 
@@ -32,6 +33,8 @@ export interface McpCommandOptions {
   env?: NodeJS.ProcessEnv;
   /** Opens the sign-in page; in the user's browser by default. */
   openPage?: (url: string) => void;
+  /** What an administrator set: the servers it does not allow are not started. */
+  policy?: Policy;
 }
 
 /** What each action of `brain mcp` works with. */
@@ -41,6 +44,7 @@ interface Context {
   cwd: string;
   env: NodeJS.ProcessEnv;
   openPage: (url: string) => void;
+  policy: Policy | undefined;
 }
 
 /** Splits "KEY=VALUE" or "Name: value" at the first separator. */
@@ -195,22 +199,45 @@ function removeServer(name: string | undefined, { term, config }: Context): numb
   return 0;
 }
 
-/** `brain mcp list`: the servers of the project and the user, what they offer, and which ones fail. */
+/**
+ * `brain mcp list`: the servers of the project and the user, what they offer, and which ones fail.
+ * The servers of a `.mcp.json` run programs the project chose: they are only started once the user
+ * agreed to that file in a session, as a session would start them. Until then they are only named.
+ * What the administrator does not allow is not started either.
+ */
 async function listServers(context: Context): Promise<number> {
-  const { term, config, cwd } = context;
-  const servers: Record<string, ConfiguredServer> = {};
-  for (const [name, server] of Object.entries(readProjectServers(cwd)?.servers ?? {})) servers[name] = { ...server, source: 'project' };
+  const { term, config, cwd, policy } = context;
+  const servers: Record<string, ConfiguredServer & { source: McpSource }> = {};
+  const held: [name: string, server: ConfiguredServer & { source: McpSource }, why: string][] = [];
+  const project = readProjectServers(cwd);
+  const agreed = project !== undefined && isProjectTrusted(cwd, project.hash);
+  for (const [name, server] of Object.entries(project?.servers ?? {})) {
+    if (agreed) servers[name] = { ...server, source: 'project' };
+    else held.push([name, { ...server, source: 'project' }, 'not started: you have not agreed to this .mcp.json yet. Start brain in this folder to do so']);
+  }
   for (const [name, server] of Object.entries(config.mcpServers ?? {})) servers[name] = { ...server, source: 'user' };
-  if (!Object.keys(servers).length) {
+  for (const [name, server] of Object.entries(servers)) {
+    const why = serverRefusal(policy, name, false);
+    if (!why) continue;
+    held.push([name, server, `not started: ${why}`]);
+    delete servers[name];
+  }
+  if (!Object.keys(servers).length && !held.length) {
     term.log('No MCP servers are configured.\n');
     term.log(MCP_USAGE);
     return 0;
   }
-  const statuses = await probe(context, async (hub) => {
-    await hub.connect(servers);
-    return hub.statuses;
-  });
+  const statuses = Object.keys(servers).length
+    ? await probe(context, async (hub) => {
+        await hub.connect(servers);
+        return hub.statuses;
+      })
+    : [];
   printStatuses(statuses, term);
+  for (const [name, server, why] of held) {
+    term.log(`${pc.yellow(GLYPH.bullet)} ${pc.bold(name)}${pc.dim(ORIGIN[server.source])}  ${pc.dim(describeTarget(server))}`);
+    term.log(`    ${pc.yellow(why)}`);
+  }
   term.log(pc.dim(`\nYour servers are stored in ${configPath()}`));
   return statuses.some((status) => status.state === 'failed') ? 1 : 0;
 }
@@ -224,6 +251,7 @@ export async function runMcpCommand(args: string[], term: McpCommandTerminal, op
     cwd: options.cwd ?? process.cwd(),
     env: options.env ?? process.env,
     openPage: options.openPage ?? openInBrowser,
+    policy: options.policy,
   };
 
   switch (action) {

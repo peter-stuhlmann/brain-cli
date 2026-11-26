@@ -2,9 +2,9 @@ import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { PLAN_DENIED } from '../src/approval.js';
-import { describeCall, renderResult, summarize as summarizeResult } from '../src/display.js';
+import { describeCall, describeNestedCall, renderError, renderResult, renderTodos, summarize as summarizeResult } from '../src/display.js';
 import { MarkdownStream } from '../src/markdown.js';
-import { truncate, width, wrapPlain } from '../src/text.js';
+import { showable, truncate, width, wrapPlain } from '../src/text.js';
 import { GLYPH } from '../src/theme.js';
 import { DENIED, renderDiff } from '../src/tools/index.js';
 
@@ -103,6 +103,20 @@ describe('MarkdownStream', () => {
     expect(whole).toContain('Heading with code');
   });
 
+  it('shows the control characters of the answer instead of obeying them, in text, code and tables', () => {
+    let out = '';
+    const stream = new MarkdownStream({ write: (text) => (out += text), width: () => 80 });
+    // Cut in pieces, so that an Esc and what follows it, and a "\r\n", arrive apart.
+    const source = 'safe\x1b[2K\x1b\r\n**x**\x1b]52;c;aGk=\x07\n```\ncode\x1b[1A\u202E\n```\n| a\x08 |\n|---|\n| 1 |\n';
+    for (const ch of source) stream.push(ch);
+    stream.end();
+    // Only the codes of brain's own styling are left.
+    expect(out.replace(/\x1b\[[\d;]*m/g, '')).not.toContain('\x1b');
+    expect(stripVTControlCharacters(out)).toBe(
+      ['safe^[[2K^[', 'x^[]52;c;aGk=^G', `${GLYPH.bar} code^[[1A<U+202E>`, '┌─────┐', '│ a^H │', '├─────┤', '│ 1   │', '└─────┘', ''].join('\n'),
+    );
+  });
+
   it('starts a fresh answer after end()', () => {
     let out = '';
     const stream = new MarkdownStream({ write: (text) => (out += text), width: () => 80, first: '* ', indent: '  ' });
@@ -161,6 +175,27 @@ describe('tool display', () => {
     expect(plain(summarizeResult('web_fetch', 'https://example.com/ (status 200)\n\nHello'))).toBe('status 200, 5 characters');
     expect(plain(summarizeResult('web_search', '1. A\n   https://a\n2. B\n   https://b'))).toBe('2 results');
     expect(plain(summarizeResult('shell', 'Started in the background as bg1. Read its output with shell_output, stop it with shell_stop.'))).toContain('bg1');
+  });
+
+  it('shows the control characters in a call and its result instead of obeying them', () => {
+    const hostile = 'echo hi\x1b[2K\x1b[1Gls';
+    // A command that hides something is shown whole, however long it is.
+    const long = `${hostile} ${'x'.repeat(200)}`;
+    expect(plain(describeCall('shell', { command: long }, 60))).toBe(`${GLYPH.bullet} Run ${showable(long)}`);
+    expect(plain(describeCall('shell', { command: 'a\rb' }))).toBe(`${GLYPH.bullet} Run a^Mb`);
+    expect(plain(describeCall('mcp__srv__t\x1b[1A', {}))).toBe(`${GLYPH.bullet} srv · t^[[1A`);
+    // A "\r\n" is no more than a line break, which is shown as a space: the command is shortened as usual.
+    expect(width(describeCall('shell', { command: `a\r\n${'x'.repeat(500)}` }, 60))).toBeLessThan(60);
+    expect(plain(describeNestedCall('shell', { command: 'ls' }, 'job\x1b[2K', 1, 30))).toBe(`  ${GLYPH.bar} job^[[2K: Run ls`);
+    expect(plain(describeNestedCall('shell', { command: `ls ${'x'.repeat(50)}` }, 'job', 1, 30))).toContain('…');
+
+    const shown = (text: string) => expect(text.replace(/\x1b\[[\d;]*m/g, '')).not.toContain('\x1b');
+    shown(summarizeResult('shell', `out\x1b]52;c;aGk=\x07\nExit code: 0`));
+    expect(plain(summarizeResult('shell', `out\x1b]52;c;aGk=\x07\nExit code: 0`))).toBe('out^[]52;c;aGk=^G');
+    expect(plain(summarizeResult('mcp__srv__t', 'result\x1b[2K'))).toBe('result^[[2K');
+    expect(plain(renderResult('shell', {}, 'verbose\x1b[2K\nExit code: 0', true))).toBe(`  ${GLYPH.corner} verbose^[[2K\n    Exit code: 0`);
+    expect(plain(renderError('failed\x1b[2K'))).toBe(`  ${GLYPH.corner} failed^[[2K`);
+    expect(plain(renderTodos([{ content: 'task\x1b[2K', status: 'pending' }]))).toBe(`  ${GLYPH.todo} task^[[2K`);
   });
 
   it('describes the newer tools and MCP tools', () => {

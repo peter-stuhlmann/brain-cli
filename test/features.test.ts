@@ -66,8 +66,8 @@ describe('token usage', () => {
 
     const report = await brain(['usage']);
     expect(report.code).toBe(0);
-    expect(report.stdout).toContain('Token usage');
-    expect(report.stdout).toMatch(/All sessions\s+3\s+2,300\s+1,050 \(46%\)\s+55/);
+    expect(report.stdout).toContain('Costs are in US dollars');
+    expect(report.stdout).toMatch(/All time\s+3\s+2,300\s+1,050 \(46%\)\s+55/);
     expect(report.stdout).not.toContain('This session');
   });
 
@@ -277,13 +277,13 @@ describe('web tools', () => {
 });
 
 describe('working through longer tasks', () => {
-  it('keeps a task list', async () => {
+  it('keeps a task list the older way with BRAIN_ENABLE_TASKS=0', async () => {
     const todos = [
       { content: 'read the code', status: 'completed' },
       { content: 'fix the bug', status: 'in_progress' },
     ];
     model.script = [{ tool: { name: 'todo_write', args: { todos } } }, { text: 'ok' }];
-    const r = await brain(['-p', 'x', ...endpoint()]);
+    const r = await brain(['-p', 'x', ...endpoint()], undefined, { BRAIN_ENABLE_TASKS: '0' });
     expect(toolResults()[0]).toBe('Task list updated, 1 still open.');
     expect(r.stderr).toMatch(/Tasks\n.*read the code\n.*fix the bug/);
   });

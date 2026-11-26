@@ -209,6 +209,8 @@ describe('read_file', () => {
     expect(ctx.seen.has(join(dir, 'book.ipynb'))).toBe(true);
     expect(shown).toEqual(['shot.png']);
     expect(make().tools.view_image).toBeUndefined();
+    // Without a way to show images, the model cannot look at one: read_file says so instead of giving the bytes.
+    expect(await call(make().tools, 'read_file', { path: 'shot.png' })).toBe('shot.png is an image, and the model in use cannot look at images.');
     const denied = make({ showImage: async () => 'never' }, () => 'NO');
     expect(await call(denied.tools, 'view_image', { path: join(tmpdir(), 'x.png') })).toBe('NO');
   });
@@ -402,6 +404,20 @@ describe('shell', () => {
     expect(requests[2]!.details).toContain('\n    echo b');
   });
 
+  it("asks about a reading Git command where the repository's config names programs for it to start", async () => {
+    const asked: string[] = [];
+    const named = make({ repositoryRunsPrograms: (cwd) => (asked.push(cwd), true) }, () => 'NO');
+    expect(await call(named.tools, 'shell', { command: 'git status' })).toBe('NO');
+    expect(named.requests[0]).toMatchObject({ kind: 'shell', subject: 'git status', notReadOnly: true });
+    expect(await call(named.tools, 'shell', { command: 'git push' })).toBe('NO');
+    expect(named.requests[1]!.notReadOnly).toBeUndefined();
+    expect(asked).toEqual([dir]);
+    // Without a stand-in the repository itself is looked at: this folder is none, so nothing is named.
+    const plain = make({}, () => 'NO');
+    await call(plain.tools, 'shell', { command: 'git log -1' });
+    expect(plain.requests[0]!.notReadOnly).toBeUndefined();
+  });
+
   it('runs in the sandbox and hints at it when a command fails there', async () => {
     const closed = make({ sandbox: sandbox('process.exit(1)') });
     expect(closed.tools.shell!.description).toContain('and have no network');
@@ -467,7 +483,8 @@ describe('todo_write, web_fetch and web_search', () => {
   let base = '';
   beforeAll(async () => {
     server = createServer((req, res) => {
-      res.writeHead(200, { 'content-type': 'text/plain' }).end(req.url === '/empty' ? '' : 'x'.repeat(35_000));
+      if (req.url === '/moved') res.writeHead(302, { location: 'https://elsewhere.example/page' }).end();
+      else res.writeHead(200, { 'content-type': 'text/plain' }).end(req.url === '/empty' ? '' : 'x'.repeat(35_000));
     });
     await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -493,6 +510,8 @@ describe('todo_write, web_fetch and web_search', () => {
     expect(await call(tools, 'web_fetch', { url: `${base}/page`, start: 30_000 })).toBe(`${base}/page (status 200)\n\n${'x'.repeat(5000)}`);
     expect(await call(tools, 'web_fetch', { url: `${base}/page`, start: 40_000 })).toBe(`${base}/page (status 200)\n(no text at this position)`);
     expect(await call(tools, 'web_fetch', { url: `${base}/empty` })).toBe(`${base}/empty (status 200)\n(no text)`);
+    // A redirect to another host is not followed: fetching it asks for that host first.
+    expect(await call(tools, 'web_fetch', { url: `${base}/moved` })).toBe(`${base}/moved redirects to https://elsewhere.example/page, on another host. To read it, call web_fetch with that URL.`);
     expect(requests[0]).toEqual({ kind: 'web', subject: new URL(base).host });
     expect(busy[0]).toBe('Fetching');
     const denied = make({}, () => 'NO WEB');
@@ -580,6 +599,8 @@ describe('session tools', () => {
     expect(await run(tools, 'lsp', { operation: 'workspace_symbols' })).toBe('No symbols.');
     await expect(run(tools, 'lsp', { operation: 'hover' })).rejects.toThrow('hover needs path.');
     await expect(run(tools, 'lsp', { operation: 'hover', path: 'a.py' })).rejects.toThrow('No language server handles a.py. The servers: ts.');
+    // The server would read a file outside the project without the question read_file asks.
+    await expect(run(tools, 'lsp', { operation: 'symbols', path: '../elsewhere/secret.ts' })).rejects.toThrow('../elsewhere/secret.ts is outside the project; the lsp tool works on the files of the project only.');
     expect(await run(tools, 'lsp', { operation: 'symbols', path: 'a.ts' })).toBe('method run (in Agent)  a.ts:3:3');
     expect(await run(tools, 'lsp', { operation: 'diagnostics', path: 'a.ts' })).toBe('No problems.');
     await expect(run(tools, 'lsp', { operation: 'definition', path: 'a.ts', line: 1 })).rejects.toThrow('definition needs line and column.');

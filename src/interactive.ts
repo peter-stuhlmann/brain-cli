@@ -48,6 +48,7 @@ function bannerRows(session: SessionSetup): Array<[string, string]> {
   return [
     ['Model', `${profile.model}${profile.name ? ` (profile ${profile.name})` : ''}${agent.effort ? ` · effort ${agent.effort}` : ''}`],
     ['Provider', describeEndpoint(profile)],
+    ...row('Models', agent.tiers.own(profile).map(([role, model]) => `${role}: ${model}`).join(' · ')),
     ['Folder', shownFolder(cwd, app.home)],
     ...row('Worktree', tree && `${tree.name} · branch ${tree.branch}${tree.reused ? ' · taken up again' : ''}`),
     ...row('Agent', mainAgent && `${mainAgent.name}: ${truncate(mainAgent.description, 60)}`),
@@ -95,7 +96,7 @@ function statusInput({ agent, term, cwd, mainAgent, tree }: SessionSetup, versio
     workspace: { current_dir: agent.cwd, project_dir: cwd, added_dirs: agent.directories },
     version,
     output_style: { name: agent.style?.name ?? 'default' },
-    cost: { total_cost_usd: 0, total_duration_ms: 0, total_api_duration_ms: 0, total_lines_added: 0, total_lines_removed: 0 },
+    cost: { total_cost_usd: agent.cost, total_duration_ms: 0, total_api_duration_ms: 0, total_lines_added: 0, total_lines_removed: 0 },
     context_window: {
       total_input_tokens: agent.usage.input,
       total_output_tokens: agent.usage.output,
@@ -148,8 +149,8 @@ class UserStatusLine {
 }
 
 /** What `/reload-skills` does: read them again and tell the model. */
-function reloadSkills({ agent, cwd, plugins }: SessionSetup): string {
-  const found = loadSkills(cwd, plugins);
+function reloadSkills({ agent, cwd, plugins, claude }: SessionSetup): string {
+  const found = loadSkills(cwd, plugins, claude);
   const before = new Set(agent.skills.map((skill) => skill.name));
   agent.skills.splice(0, agent.skills.length, ...found.skills);
   agent.refreshTools();
@@ -240,6 +241,7 @@ export async function runInteractive(session: SessionSetup, firstPrompt: string,
       answersOnScreen: Boolean(app.stdout.isTTY),
     },
     firstPrompt || mainAgent?.initialPrompt || undefined,
+    !firstPrompt && Boolean(mainAgent?.initialPrompt),
   );
   status.stop();
   const hadConversation = agent.messages.length > 0;

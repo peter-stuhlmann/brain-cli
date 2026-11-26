@@ -7,6 +7,7 @@ import { ConfigError } from './config.js';
 import { renderTodos } from './display.js';
 import { messageOf } from './error-text.js';
 import { clipboardImage } from './images.js';
+import { findRecorder, Recording, VoiceInput, voiceModeOf, type RecorderSpec } from './voice.js';
 import type { PastedImage } from './mentions.js';
 import type { Skill } from './skills.js';
 import { listFiles } from './tools/files.js';
@@ -46,6 +47,8 @@ export type ReplOptions = Omit<ReplContext, 'pasteImage' | 'copy'> & {
   timing?: Partial<ReplTiming>;
   /** Runs a command typed with "!"; `runShell` by default. */
   shell?: typeof runShell;
+  /** Starts a recording from the microphone, for speech input; replaced in tests. */
+  record?: (spec: RecorderSpec) => Recording;
 };
 
 interface Queued {
@@ -54,6 +57,12 @@ interface Queued {
   images: PastedImage[];
   /** Handed to the running turn; whether it arrives is not known yet. */
   sent: boolean;
+  /**
+   * The user did not type it: a job the model scheduled, or the first prompt of an agent file. It
+   * goes to the model; it cannot run a command of the user's own ("!") or one of the session's
+   * commands, only a skill or a prompt of an MCP server, as the model could ask for itself.
+   */
+  untyped?: boolean;
 }
 
 /** The command a key stands for. */
@@ -68,7 +77,8 @@ const NEXT_MODE: Record<Mode, Mode> = { ask: 'edits', edits: 'plan', plan: 'ask'
  * that turn (the model gets it after its current step) or, if that is not
  * possible, waits until the turn is over.
  */
-export async function runRepl(ctx: ReplOptions, firstPrompt?: string): Promise<void> {
+/** `firstUntyped`: the first prompt comes from an agent file, not from the user's command line. */
+export async function runRepl(ctx: ReplOptions, firstPrompt?: string, firstUntyped = false): Promise<void> {
   const { agent, approver, term, hub } = ctx;
   const timing: ReplTiming = { ...TIMING, ...ctx.timing };
   /** Set while the model works or a command runs. */
@@ -97,6 +107,12 @@ export async function runRepl(ctx: ReplOptions, firstPrompt?: string): Promise<v
         if (announce) term.log(pc.dim('  The clipboard holds no image.'));
         return;
       }
+      // The image is not put in when the model cannot read it.
+      if (!ctx.agent.seesImages) {
+        term.log(pc.yellow(`  The model ${ctx.agent.profile.model} cannot read images, so the image was not pasted.`));
+        term.log(pc.dim('  Choose one that can with /model, or check the model again: brain config check.'));
+        return;
+      }
       const token = `[Image #${pasted.size + 1}]`;
       pasted.set(token, file);
       const line = term.currentLine;
@@ -119,7 +135,22 @@ export async function runRepl(ctx: ReplOptions, firstPrompt?: string): Promise<v
     const waiting = queue.splice(0).map((entry) => entry.text);
     if (waiting.length && !term.currentLine) term.typeInto(waiting.join(' '));
   };
-  term.onEscape = stop;
+  // Speech input: Space on an empty line records, Esc throws a recording away (see voice.ts).
+  const voice = new VoiceInput({
+    transcriber: () => agent.transcriber,
+    recorder: ctx.recorder ?? findRecorder,
+    record: ctx.record ?? ((spec) => Recording.start(spec)),
+    flash: (text, ms) => term.flash(text, ms),
+    say: (text) => term.log(pc.yellow(`  ${text}`)),
+    deliver: (text) => (ctx.settings?.voice?.autoSubmit === true ? submit(text) : term.typeInto(text)),
+    clearLine: () => term.clearLine(),
+  });
+  voice.mode = voiceModeOf(ctx.settings?.voice);
+  context.voice = voice;
+  term.onVoiceKey = (draft) => voice.space(draft);
+  term.onEscape = () => {
+    if (!voice.escape()) stop();
+  };
   /** Ends the session: the input line is closed, and nothing is waited for any more. */
   let idleTimer: NodeJS.Timeout | undefined;
   const leave = () => {
@@ -207,6 +238,7 @@ export async function runRepl(ctx: ReplOptions, firstPrompt?: string): Promise<v
     term.startSpinner('Running', true);
     const result = await (ctx.shell ?? runShell)(command, agent.cwd, timing.commandTimeoutMs, signal);
     term.stopSpinner();
+    agent.auditLog?.record({ event: 'user_command', command, code: result.code });
     const output = result.output.trimEnd();
     if (output) term.log(pc.dim(output.split('\n').map((line) => `  ${line}`).join('\n')));
     const status = result.timedOut ? 'it took too long and was stopped' : `exit code ${result.code ?? 'unknown'}`;
@@ -233,13 +265,16 @@ export async function runRepl(ctx: ReplOptions, firstPrompt?: string): Promise<v
       let images = entry.images;
       let grant: string[] | undefined;
       let skill: Skill | undefined;
-      if (text.startsWith('!')) {
+      // What the model is given that the user did not type: the output of a command, a skill, a scheduled prompt.
+      let untyped = Boolean(entry.untyped);
+      if (text.startsWith('!') && !entry.untyped) {
         const own = await runOwnCommand(text.slice(1).trim(), turn.signal);
         if (own === undefined) return;
         text = own;
+        untyped = true;
       } else if (text.startsWith('/')) {
         term.section();
-        const result = await runCommand(text, context, turn.signal);
+        const result = await runCommand(text, context, turn.signal, entry.untyped);
         // The input line is open already while a command runs: the text goes there now, or into the next one.
         if (result.prefill !== undefined) {
           if (!term.currentLine) term.typeInto(result.prefill);
@@ -251,9 +286,10 @@ export async function runRepl(ctx: ReplOptions, firstPrompt?: string): Promise<v
         images = [...images, ...(result.images ?? [])];
         grant = result.grant;
         skill = result.skill;
+        untyped = true;
       }
       // The transcript shows the short placeholder of a paste; the model gets the pasted text.
-      if ((await agent.send(term.expandPastes(text), turn.signal, { images, grant, skill })) === 'aborted') stopped();
+      if ((await agent.send(term.expandPastes(text), turn.signal, { images, grant, skill, ...(untyped ? { untyped } : {}) })) === 'aborted') stopped();
       else answered = true;
     } catch (err) {
       term.section();
@@ -353,12 +389,12 @@ export async function runRepl(ctx: ReplOptions, firstPrompt?: string): Promise<v
     underway.add(delivery);
   };
 
-  const submit = (line: string, quiet = false): void => {
+  const submit = (line: string, quiet = false, untyped = false): void => {
     const text = line.trim();
     if (!text) return;
     // The images whose placeholder still stands in the message go with it.
     const images = [...pasted].filter(([token]) => text.includes(token)).map(([label, file]) => ({ label, file }));
-    const entry: Queued = { text, images, sent: false };
+    const entry: Queued = { text, images, sent: false, ...(untyped ? { untyped } : {}) };
     if (!busy) {
       if (!quiet) term.userMessage(text);
       start(entry);
@@ -411,13 +447,13 @@ export async function runRepl(ctx: ReplOptions, firstPrompt?: string): Promise<v
         if (busy || exiting || term.currentLine) return;
         for (const job of scheduler.due()) {
           term.log(pc.dim(`  ${job.id}: scheduled${scheduler.expired(job) ? ', for the last time (seven days are over)' : ''}`));
-          submit(job.prompt);
+          submit(job.prompt, false, !job.fromUser);
         }
       }, timing.scheduleTickMs)
     : undefined;
   ticker?.unref();
 
-  if (firstPrompt?.trim()) submit(firstPrompt);
+  if (firstPrompt?.trim()) submit(firstPrompt, false, firstUntyped);
   else waitForUser();
   while (!exiting) {
     let answer = await ask();

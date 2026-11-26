@@ -1,7 +1,7 @@
 import { stripVTControlCharacters } from 'node:util';
 import { holds } from './input.js';
 import type { KeyStroke } from './keybindings.js';
-import { cutStyled, markStyled, wrapStyled } from './text.js';
+import { cutStyled, markStyled, showable, wrapStyled } from './text.js';
 import { pc } from './theme.js';
 
 /**
@@ -31,10 +31,11 @@ export class Transcript {
 
   /**
    * Adds text that is not printed, e.g. the full output of a tool. It follows the last line that
-   * was printed completely, and is shown dimmed.
+   * was printed completely, and is shown dimmed. Its escape codes are taken out, and the control
+   * characters that are left (a lone carriage return or Esc, a mark that turns the text around) are shown.
    */
   detail(text: string): void {
-    const lines = stripVTControlCharacters(text.replace(/\s+$/, '')).split(/\r?\n/);
+    const lines = showable(stripVTControlCharacters(text.replace(/\s+$/, ''))).split('\n');
     const shown = lines.length > DETAIL_LINES ? [...lines.slice(0, DETAIL_LINES), `… +${lines.length - DETAIL_LINES} lines`] : lines;
     this.finished.push(...shown.map((line) => ({ text: pc.dim(`    ${line}`), printed: false })));
     this.trim();

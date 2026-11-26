@@ -19,7 +19,7 @@ import { PagerView } from '../src/pager.js';
 import { Spinner } from '../src/spinner.js';
 import { columnsOf, resolveIO, rowsOf } from '../src/terminal-io.js';
 import { appendToJsonList, stripJsonComments, terminalSetup } from '../src/terminal-setup.js';
-import { charWidth, cutStyled, errorMessage, markStyled, wrapPlain, wrapStyled } from '../src/text.js';
+import { charWidth, cutStyled, errorMessage, markStyled, printable, showable, wrapPlain, wrapStyled } from '../src/text.js';
 import {
   addThemes,
   COLOR,
@@ -426,6 +426,17 @@ describe('text', () => {
     expect(wrapPlain('abc   def', 4)).toEqual(['abc', 'def']);
   });
 
+  it('shows the control characters of foreign text instead of letting the terminal obey them', () => {
+    expect(showable('plain text\twith a tab\nand a line')).toBe('plain text\twith a tab\nand a line');
+    expect(showable('a\x1b[2K\x1b[1Gb')).toBe('a^[[2K^[[1Gb');
+    expect(showable('\x1b]52;c;aGk=\x07')).toBe('^[]52;c;aGk=^G');
+    expect(showable('one\r\ntwo\rthree')).toBe('one\ntwo^Mthree');
+    expect(showable('\x00\x08\x0b\x0c\x1f\x7f')).toBe('^@^H^K^L^_^?');
+    expect(showable('\x9b31m \x85')).toBe('<U+009B>31m <U+0085>');
+    expect(showable('a\u202Eb\u202Ac\u2066d\u2069')).toBe('a<U+202E>b<U+202A>c<U+2066>d<U+2069>');
+    expect(showable('日本 é ‍')).toBe('日本 é ‍');
+  });
+
   it('gives the message of an error, or what was thrown as text', () => {
     expect(errorMessage(new Error('boom'))).toBe('boom');
     expect(errorMessage('plain')).toBe('plain');
@@ -751,5 +762,13 @@ describe('the last edges', () => {
     expect(addThemes(dir)).toEqual(['list.json: "colors" must be an object']);
     expect(setTheme('bare')).toBe(true);
     expect(PALETTE.accent).toBe(92);
+  });
+});
+
+describe('printable', () => {
+  it("keeps brain's colours and shows everything else that would act on the terminal", () => {
+    const BS = String.fromCharCode(27);
+    expect(printable(`${BS}[31mred${BS}[39m and ${BS}]52;c;aGk=${BS}[2K\r`)).toBe(`${BS}[31mred${BS}[39m and ^[]52;c;aGk=^[[2K^M`);
+    expect(printable('plain')).toBe('plain');
   });
 });

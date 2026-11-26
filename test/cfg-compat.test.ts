@@ -28,6 +28,10 @@ describe('permissionRule', () => {
     expect(permissionRule('   ')).toBeUndefined();
     expect(permissionRule('Read')).toBeUndefined();
     expect(permissionRule('Grep(src/**)')).toBeUndefined();
+    // Forbidding some reading forbids reading outside the project, the only reading that is asked about.
+    for (const tool of ['Read(./.env)', 'Grep(src/**)', 'Glob(src/*.ts)', 'LS(x)']) expect(permissionRule(tool, true)).toBe('read');
+    expect(permissionRule('Read', true)).toBeUndefined();
+    expect(permissionRule('Task(x)', true)).toBeUndefined();
   });
 
   it("passes brain's own rules through", () => {
@@ -45,13 +49,17 @@ describe('permissionRule', () => {
   });
 
   it('turns every tool that changes files into "edit"', () => {
-    for (const tool of ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Write(src/**)']) expect(permissionRule(tool)).toBe('edit');
+    for (const tool of ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']) expect(permissionRule(tool)).toBe('edit');
+    // A rule for some paths cannot be said: allowing would allow every change, forbidding forbids every one.
+    expect(permissionRule('Write(src/**)')).toBeUndefined();
+    expect(permissionRule('Edit(src/**)', true)).toBe('edit');
   });
 
   it('turns web tools into web rules, with the domain where one is named', () => {
     expect(permissionRule('WebFetch')).toBe('web');
     expect(permissionRule('WebFetch(domain: Example.COM)')).toBe('web:example.com');
-    expect(permissionRule('WebFetch(https://example.com)')).toBe('web');
+    expect(permissionRule('WebFetch(https://example.com)')).toBeUndefined();
+    expect(permissionRule('WebFetch(https://example.com)', true)).toBe('web');
     expect(permissionRule('WebSearch')).toBe('web');
   });
 

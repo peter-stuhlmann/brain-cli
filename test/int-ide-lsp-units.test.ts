@@ -179,7 +179,7 @@ describe('starting a server on Windows', () => {
     return path;
   };
 
-  it('finds the batch file a command stands for, in the project folder and on the PATH', () => {
+  it('finds the batch file a command stands for on the PATH, never one of the project', () => {
     const bin = join(dir, 'bin');
     mkdirSync(bin);
     const tool = touch(join(bin, 'tool.cmd'));
@@ -187,7 +187,8 @@ describe('starting a server on Windows', () => {
     touch(join(dir, 'local.cmd'));
     expect(batchFile('tool', dir, { PATH: `"${bin}";;` })).toBe(tool);
     expect(batchFile('other', dir, { Path: bin })).toBe(other);
-    expect(batchFile('local', dir, {})).toBe(join(dir, 'local.cmd'));
+    // A plain name is not looked up in the project: a file there could pass for the language server.
+    expect(batchFile('local', dir, {})).toBeUndefined();
     expect(batchFile('missing', dir, { PATH: bin })).toBeUndefined();
     // A command named with its extension is looked for in the same places.
     expect(batchFile('tool.cmd', dir, { PATH: bin })).toBe(tool);
@@ -199,11 +200,11 @@ describe('starting a server on Windows', () => {
     touch(join(dir, 'com.com'));
     touch(join(dir, 'named.cmd'));
     touch(join(dir, 'script.js'));
-    expect(batchFile('exe', dir, {})).toBeUndefined();
-    expect(batchFile('com', dir, {})).toBeUndefined();
+    expect(batchFile('exe', dir, { PATH: dir })).toBeUndefined();
+    expect(batchFile('com', dir, { PATH: dir })).toBeUndefined();
     // A command with its extension: a batch file is one, another file is not.
-    expect(batchFile('named.cmd', dir, {})).toBe(join(dir, 'named.cmd'));
-    expect(batchFile('script.js', dir, {})).toBeUndefined();
+    expect(batchFile('named.cmd', dir, { PATH: dir })).toBe(join(dir, 'named.cmd'));
+    expect(batchFile('script.js', dir, { PATH: dir })).toBeUndefined();
     // A command with a folder in it is looked up only there.
     expect(batchFile('./named', dir, { PATH: join(dir, 'elsewhere') })).toBe(join(dir, 'named.cmd'));
   });
@@ -217,8 +218,8 @@ describe('starting a server on Windows', () => {
   it('starts a batch file through cmd.exe, and other programs directly', () => {
     const launcher = touch(join(dir, 'srv.cmd'));
     const { spawn, calls } = fakeSpawn(() => new FakeProcess());
-    launchServer({ command: 'srv', args: ['--stdio'], extensionToLanguage: {}, env: { ComSpec: 'C:\\Windows\\cmd.exe' } }, dir, { platform: 'win32', spawn });
-    launchServer({ command: 'srv', extensionToLanguage: {}, env: { ComSpec: '' } }, dir, { platform: 'win32', spawn });
+    launchServer({ command: 'srv', args: ['--stdio'], extensionToLanguage: {}, env: { ComSpec: 'C:\\Windows\\cmd.exe', PATH: dir } }, dir, { platform: 'win32', spawn });
+    launchServer({ command: 'srv', extensionToLanguage: {}, env: { ComSpec: '', PATH: dir } }, dir, { platform: 'win32', spawn });
     launchServer({ command: 'srv', args: ['--stdio'], extensionToLanguage: {}, env: { EXTRA: '1' } }, dir, { platform: 'linux', spawn });
 
     expect(calls.map((call) => [call.command, call.args])).toEqual([

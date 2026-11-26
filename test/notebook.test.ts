@@ -86,7 +86,7 @@ describe('reading a notebook', () => {
   });
 
   it('reads a file that starts with a byte order mark', () => {
-    expect(readNotebook(`﻿${notebook([code('a', 'x')])}`).cells).toHaveLength(1);
+    expect(readNotebook(`\uFEFF${notebook([code('a', 'x')])}`).cells).toHaveLength(1);
   });
 });
 

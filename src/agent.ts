@@ -3,14 +3,20 @@ import { ContextTrimmer } from './compact.js';
 import { DEFAULT_CONTEXT_WINDOW, type Effort, type ResolvedProfile } from './config.js';
 import { snapshotEnvironment, withContext } from './context.js';
 import type { HookConfig, HookEvent, HookOutcome } from './hooks.js';
+import type { AuditLog } from './audit.js';
+import { capabilitiesOf } from './capabilities.js';
 import type { ImageSink } from './images.js';
 import { matchesPaths } from './instructions.js';
 import type { PastedImage } from './mentions.js';
+import { createImageModel, createTranscriptionModel, imageMakerByChat, imageMakerOf, transcriberByChat, transcriberOf, type ImageMaker, type Transcriber } from './media.js';
+import { modelKeyOf, ModelTiers, profileFromConfig, type ModelChoice, type Role, type Tier } from './model-tiers.js';
+import { costOf } from './prices.js';
 import { cacheMarker, createModel } from './providers.js';
 import { loadCheckpoints, newSessionId, saveCheckpoints, saveSession, type Checkpoint, type Session } from './session.js';
 import { skillsPrompt, type Skill } from './skills.js';
 import type { OutputStyle } from './styles.js';
 import { truncate } from './text.js';
+import type { Task } from './tasks.js';
 import type { Todo } from './tools/index.js';
 import { BackgroundShells } from './tools/shell.js';
 import { addUsage, emptyUsage, recordUsage, type Usage } from './usage.js';
@@ -46,10 +52,14 @@ export class Agent {
   toolsEnabled: boolean;
   /** Tokens used since this session started. */
   usage: Usage = emptyUsage();
+  /** What they cost, in US dollars, as far as the prices of the models are known. */
+  cost = 0;
+  /** The models used in this session whose price is not known: the cost is more than `cost` then. */
+  unpriced = new Set<string>();
   /** Size of the conversation in tokens, as of the last request. */
   contextTokens = 0;
-  /** The model's task list (todo_write). */
-  todos: Todo[] = [];
+  /** The task list of todo_write, when the session has no task list of its own. */
+  private ownTodos: Todo[] = [];
   /** What the model is told about this computer; see `snapshotEnvironment`. */
   environment: Array<[label: string, value: string]>;
   readonly background = new BackgroundShells();
@@ -68,6 +78,8 @@ export class Agent {
   goal?: string;
   /** Called when a report of a sub-agent is waiting and no turn is running that could take it. */
   onReportWaiting?: () => void;
+  /** The models for work of each size (the setting "models"). */
+  readonly tiers: ModelTiers;
 
   private model: LanguageModel;
   private created = new Date().toISOString();
@@ -111,21 +123,20 @@ export class Agent {
     private opts: AgentOptions,
   ) {
     this.model = createModel(profile);
+    this.tiers = opts.tiers ?? new ModelTiers(() => undefined, profileFromConfig);
     this.toolsEnabled = opts.tools;
     this.environment = snapshotEnvironment(opts.cwd);
     this.sessionId = newSessionId();
     this.effort = opts.effort ?? opts.mainAgent?.effort ?? profile.effort;
     this.thinking = opts.thinking;
     this.tasks = new SubAgents(this.subAgentHost());
-    const self = this;
     this.hookRunner = new SessionHooks({
       opts,
       session: this,
-      get model() {
-        return self.model;
-      },
+      modelFor: (tier) => this.modelFor(tier),
+      modelNamed: (name) => this.modelNamed(name),
       tasks: this.tasks,
-      count: (usage) => this.count(usage),
+      count: (usage, profile) => this.count(usage, profile),
     });
     this.skillRunner = new SessionSkills({
       opts,
@@ -203,6 +214,64 @@ export class Agent {
     return this.reports.length > 0;
   }
 
+  /** False when the model of the conversation cannot read images, as `brain config` found out; then none is sent to it. */
+  get seesImages(): boolean {
+    return capabilitiesOf(this.profile).images !== false;
+  }
+
+  /**
+   * What makes images in this session: the model the setting "models.image" names, or the model of
+   * the conversation when it makes images itself. The model is made at the first image, so that a
+   * profile that cannot be used is said then, by the tool.
+   */
+  get imageMaker(): ImageMaker | undefined {
+    const own = this.roleProfile('image');
+    if (own) return (prompt, size, signal) => imageMakerOf(createImageModel(own))(prompt, size, signal);
+    return capabilitiesOf(this.profile).imageOutput ? imageMakerByChat(this.model) : undefined;
+  }
+
+  /**
+   * What writes down speech in this session: the model the setting "models.voice" names, or the model
+   * of the conversation when it takes in audio. Like the one for images it is made at the first use.
+   */
+  get transcriber(): Transcriber | undefined {
+    const own = this.roleProfile('voice');
+    if (own) return (audio, signal) => transcriberOf(createTranscriptionModel(own))(audio, signal);
+    return capabilitiesOf(this.profile).audio ? transcriberByChat(this.model) : undefined;
+  }
+
+  /** The profile the settings name for a role; undefined when none is set, or the one set cannot be used. */
+  private roleProfile(role: Role): ResolvedProfile | undefined {
+    try {
+      return this.tiers.profileFor(role, this.profile);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The model's task list, as the input line shows it (Ctrl+T): the tasks of the list, or those of todo_write. */
+  get todos(): Todo[] {
+    const list = this.opts.taskList;
+    if (!list) return this.ownTodos;
+    return list.list().map((task) => ({ content: task.status === 'in_progress' && task.activeForm ? task.activeForm : task.subject, status: task.status }));
+  }
+
+  set todos(items: Todo[]) {
+    this.ownTodos = items;
+  }
+
+  /** Asks the hooks of the user about a new task or the end of one; returns their reason when they refuse. */
+  async taskHook(event: 'TaskCreated' | 'TaskCompleted', task: Task): Promise<string | undefined> {
+    const outcome = await this.hook(event, { task_id: task.id, task_subject: task.subject, ...(task.description ? { task_description: task.description } : {}) });
+    // A hook that blocks always gives a reason: its own words, or that it gave none.
+    return outcome.blocked ? outcome.reason : undefined;
+  }
+
+  /** The audit record of the session, if it keeps one. */
+  get auditLog(): AuditLog | undefined {
+    return this.opts.audit;
+  }
+
   /** True when the next request will offer tools to the model. */
   get usesTools(): boolean {
     return this.toolsEnabled && this.profile.tools !== false;
@@ -215,7 +284,22 @@ export class Agent {
 
   /** The label under which this model's usage is counted. */
   get modelKey(): string {
-    return `${this.profile.model} (${this.profile.provider})`;
+    return modelKeyOf(this.profile);
+  }
+
+  /** The model of the conversation, with its profile. */
+  private get choice(): ModelChoice {
+    return { model: this.model, profile: this.profile };
+  }
+
+  /** The model for work of a size: the one the setting "models" names, or else the one of the conversation. */
+  modelFor(tier: Tier): ModelChoice {
+    return this.tiers.pick(tier, this.choice);
+  }
+
+  /** The model a sub-agent, skill or hook names: a size, "inherit", or the name of a model. */
+  modelNamed(name: string): ModelChoice {
+    return this.tiers.named(name, this.choice);
   }
 
   /** True while a turn runs that a further message can be sent into. */
@@ -289,6 +373,7 @@ export class Agent {
   async endSession(reason: 'clear' | 'resume' | 'prompt_input_exit' | 'other'): Promise<void> {
     if (!this.sessionStarted) return;
     this.sessionStarted = false;
+    this.opts.audit?.record({ event: 'session_end', reason });
     await this.hook('SessionEnd', { reason }).catch(() => undefined);
   }
 
@@ -306,6 +391,9 @@ export class Agent {
     this.name = session.name;
     this.parent = session.parent;
     this.usage = session.usage;
+    // A conversation of an older version kept no cost: its price is not known.
+    this.cost = session.cost?.usd ?? 0;
+    this.unpriced = new Set(session.cost?.unpriced ?? (session.usage.requests ? [session.model] : []));
     this.todos = [];
     this.checkpoints = loadCheckpoints(session.id).filter((checkpoint) => checkpoint.at <= this.messages.length);
     this.seen.clear();
@@ -320,6 +408,8 @@ export class Agent {
     this.model = createModel(profile);
     this.profile = profile;
     this.tasks.resetModels();
+    // What the tools offer depends on what the model can do, e.g. looking at images.
+    this.toolbox.refresh();
   }
 
   /** Starts a new conversation. The old one stays saved and can be resumed. */
@@ -337,6 +427,8 @@ export class Agent {
     this.name = undefined;
     this.parent = undefined;
     this.usage = emptyUsage();
+    this.cost = 0;
+    this.unpriced = new Set();
     this.environment = snapshotEnvironment(this.opts.cwd); // a new conversation gets a fresh look
     this.startSource = 'clear';
     this.sessionStarted = false;
@@ -486,14 +578,21 @@ export class Agent {
       model: this.profile.model,
       messages: this.messages,
       usage: this.usage,
+      cost: { usd: this.cost, unpriced: [...this.unpriced] },
       ...(this.name ? { name: this.name } : {}),
       ...(this.parent ? { parent: this.parent } : {}),
     });
   }
 
-  private count(usage: Usage, modelKey = this.modelKey): void {
+  /** Counts what requests used: for the session, and for the model of `profile` in the record of all time. */
+  private count(usage: Usage, profile: ResolvedProfile = this.profile): void {
     this.usage = addUsage(this.usage, usage);
-    recordUsage(modelKey, usage);
+    const key = modelKeyOf(profile);
+    const price = this.opts.prices?.of(profile);
+    const cost = price && costOf(usage, price);
+    if (cost !== undefined) this.cost += cost;
+    else if (usage.requests) this.unpriced.add(key);
+    recordUsage(key, usage, cost);
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -503,6 +602,7 @@ export class Agent {
   private async startSession(signal?: AbortSignal): Promise<void> {
     if (this.sessionStarted) return;
     this.sessionStarted = true;
+    this.opts.audit?.record({ event: 'session_start', model: this.modelKey, source: this.startSource });
     const started = await this.hook('SessionStart', { source: this.startSource, model: this.profile.model }, signal);
     if (started.output) this.note(`Output of the user's hook for the start of a session:\n${started.output}`);
   }
@@ -538,7 +638,9 @@ export class Agent {
       takeNotes: () => this.notes.splice(0),
       instructions: () => this.instructions(),
       tools: () => this.tools(),
-      count: (usage) => this.count(usage),
+      modelFor: (tier) => this.modelFor(tier),
+      modelNamed: (name) => this.modelNamed(name),
+      count: (usage, profile) => this.count(usage, profile),
       save: () => this.save(),
       saveCheckpoints: () => this.saveCheckpoints(),
     };
@@ -574,7 +676,9 @@ export class Agent {
       prepareSkill: (skill, args, signal) => this.skillRunner.prepare(skill, args, signal),
       hook: (event, details, signal, extra) => this.hook(event, details, signal, extra),
       toolContext: (overrides) => this.toolbox.context(overrides),
-      count: (usage, modelKey) => this.count(usage, modelKey),
+      modelFor: (tier) => this.modelFor(tier),
+      modelNamed: (name) => this.modelNamed(name),
+      count: (usage, profile) => this.count(usage, profile),
       makeWorktree: (name) => this.makeWorktree(name),
       dropWorktree: (tree) => this.dropWorktree(tree),
       deliverReport: (text) => this.deliverReport(text),

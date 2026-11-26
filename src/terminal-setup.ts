@@ -45,7 +45,7 @@ export function stripJsonComments(text: string): string {
       at++;
     }
   }
-  return out.replace(/^﻿/, '').replace(/,(\s*[\]}])/g, '$1');
+  return out.replace(/^\uFEFF/, '').replace(/,(\s*[\]}])/g, '$1');
 }
 
 /** The position after the string that starts at `start`. */
@@ -78,7 +78,7 @@ export function appendToJsonList(text: string, entry: string): string | undefine
       at = end < 0 ? text.length : end + 2;
       continue;
     }
-    if (/\s/.test(ch) || ch === '﻿') {
+    if (/\s/.test(ch) || ch === '\uFEFF') {
       at++;
       continue;
     }

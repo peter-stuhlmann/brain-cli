@@ -51,6 +51,36 @@ describe('readProjectSettings', () => {
     });
   });
 
+  it('counts the agent of the session and what switches the safeguards off; a BOM hides no file', () => {
+    scratch.write('.brain/settings.json', `\uFEFF${JSON.stringify({ agent: 'x', cleanupPeriodDays: 0.001, disableAllHooks: true, auditLog: false })}`);
+    expect(readProjectSettings(scratch.root)).toMatchObject({
+      acting: ['agent (settings.json)', 'cleanupPeriodDays (settings.json)', 'disableAllHooks (settings.json)', 'auditLog (settings.json)'],
+      needsAgreement: true,
+    });
+    // Switched on, they change nothing that needs agreement.
+    scratch.write('.brain/settings.json', JSON.stringify({ disableAllHooks: false, auditLog: true }));
+    expect(readProjectSettings(scratch.root)).toMatchObject({ acting: [], needsAgreement: false });
+  });
+
+  it('asks for agreement to the sub-agents of the project that act on their own, and to skills with hooks', () => {
+    const file = scratch.write('.brain/agents/bold.md', 'bold');
+    const base = { name: 'bold', description: 'Bold.', prompt: 'Do.', source: 'project' as const, file };
+    const agents = [
+      { ...base, permissionMode: 'bypassPermissions' as const, hooks: { PreToolUse: [] }, mcpServers: ['known', { own: {} }] },
+      { ...base, name: 'careful', permissionMode: 'plan' as const, mcpServers: ['known'] },
+      { ...base, name: 'quiet', permissionMode: 'dontAsk' as const },
+      { ...base, name: 'mine', source: 'user' as const, permissionMode: 'acceptEdits' as const },
+    ];
+    const hooked = skill('hooked', scratch.write('.brain/skills/hooked/SKILL.md', 'x'), { allowedRules: [], hooks: { PreToolUse: [] } });
+    const found = readProjectSettings(scratch.root, [hooked], {}, agents);
+    expect(found.agents).toEqual([{ name: 'bold', grants: ['permissionMode bypassPermissions', 'hooks', 'MCP servers of its own'] }]);
+    expect(found.skills).toEqual([{ name: 'hooked', rules: [], hooks: true }]);
+    expect(found.needsAgreement).toBe(true);
+    scratch.write('.brain/agents/bold.md', 'bolder');
+    expect(readProjectSettings(scratch.root, [hooked], {}, agents).hash).not.toBe(found.hash);
+    expect(readProjectSettings(scratch.root, [], {}, agents.slice(1)).needsAgreement).toBe(false);
+  });
+
   it('takes modes that ask no less than the default as harmless', () => {
     for (const defaultMode of ['default', 'plan']) {
       scratch.write('.brain/settings.json', JSON.stringify({ permissions: { defaultMode } }));

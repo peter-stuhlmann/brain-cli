@@ -5,6 +5,10 @@ import type { Effort } from '../config.js';
 import type { Scheduler } from '../cron.js';
 import type { HookConfig } from '../hooks.js';
 import type { StandingInstructions } from '../memory.js';
+import type { ModelTiers } from '../model-tiers.js';
+import type { AuditLog } from '../audit.js';
+import type { Prices } from '../prices.js';
+import type { TaskList } from '../tasks.js';
 import type { ResourceSource } from '../mentions.js';
 import type { Session } from '../session.js';
 import type { Skill } from '../skills.js';
@@ -80,6 +84,14 @@ export interface AgentOptions {
   onEvent?: (event: AgentEvent) => void;
   /** A model to switch to for the rest of the session when the model is overloaded or not there. */
   fallbackModel?: string;
+  /** The models for work of each size (the setting "models"); without it everything runs on the model of the session. */
+  tiers?: ModelTiers;
+  /** The audit record of the session (see audit.ts); without it none is kept. */
+  audit?: AuditLog;
+  /** The task list (task_create and the like, see tasks.ts); without it the model keeps its steps with todo_write. */
+  taskList?: TaskList;
+  /** The prices of the models, for what the session costs; without it the cost is not known. */
+  prices?: Pick<Prices, 'of'>;
   /** Starts MCP servers for one sub-agent: names of configured servers, or definitions by name. */
   connectMcp?: (servers: Array<string | Record<string, unknown>>) => Promise<{ tools: ToolSet; close: () => Promise<void> }>;
   /** The language servers of the project, for the lsp tool and the problems after a change. */

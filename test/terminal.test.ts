@@ -859,6 +859,12 @@ describe('Transcript', () => {
     expect(transcript.tail(10)).toEqual(['● Run ls', 'and an unfinished line']);
   });
 
+  it('shows the control characters of detail that are no escape code', () => {
+    const transcript = new Transcript();
+    transcript.detail('ok\rhidden\r\nlone \x1b and \u202Eback\x07');
+    expect(transcript.lines().map((line) => stripVTControlCharacters(line))).toEqual(['    ok^Mhidden', '    lone ^[ and <U+202E>back^G']);
+  });
+
   it('keeps no more than the last lines, and of one piece of detail only its beginning', () => {
     const transcript = new Transcript();
     transcript.write(`${Array.from({ length: TRANSCRIPT_LINES + 20 }, (_, i) => `line ${i}`).join('\n')}\n`);

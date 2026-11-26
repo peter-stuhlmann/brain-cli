@@ -37,6 +37,8 @@ export interface SystemPromptInput {
   extra?: string;
   /** Tools this assistant does not have, so that it is not told about them. */
   without?: ReadonlyArray<'task' | 'todo_write'>;
+  /** The assistant keeps its steps with task_create and task_update, not with todo_write. */
+  taskTools?: boolean;
   /** How answers are written. Without it, or for the default style, nothing is added. */
   style?: Pick<OutputStyle, 'name' | 'prompt' | 'keepCodingInstructions'>;
   /** The language the model answers in, when the user set one. */
@@ -48,7 +50,7 @@ export interface SystemPromptInput {
 }
 
 /** How the model is to use its tools. */
-function toolRules(without: ReadonlyArray<'task' | 'todo_write'>): string {
+function toolRules(without: ReadonlyArray<'task' | 'todo_write'>, taskTools: boolean): string {
   return [
     'You have tools, and you are expected to use them yourself:',
     '- If something can be found out or done with a tool, do it and report the result. Never tell the user to run a',
@@ -68,7 +70,11 @@ function toolRules(without: ReadonlyArray<'task' | 'todo_write'>): string {
           '  conversation, so put everything it needs into the prompt. Jobs that do not depend on each other can be handed',
           '  out in one answer with several task calls; they are then worked on at the same time.',
         ]),
-    ...(without.includes('todo_write') ? [] : ['- For work that takes several steps, keep a task list with todo_write and update it as you go.']),
+    ...(without.includes('todo_write')
+      ? []
+      : taskTools
+        ? ['- For work that takes several steps, keep a task list: one task per step with task_create, marked in_progress and completed with task_update as you go.']
+        : ['- For work that takes several steps, keep a task list with todo_write and update it as you go.']),
     "- File changes, most shell commands and web requests need the user's approval, which brain asks for. If one is denied, do not repeat it.",
   ].join('\n');
 }
@@ -91,7 +97,7 @@ function attributionRules(attribution: { commit?: string; pr?: string } | undefi
   return endings.length ? endings.join('\n') : undefined;
 }
 
-export function buildSystemPrompt({ cwd, tools, profile, environment, extra, without = [], style, language, attribution, instructions }: SystemPromptInput): string {
+export function buildSystemPrompt({ cwd, tools, profile, environment, extra, without = [], taskTools = false, style, language, attribution, instructions }: SystemPromptInput): string {
   const parts = [
     `You are brain, an AI assistant running in the user's terminal. You are powered by the model "${profile.model}" (provider type: ${profile.provider}).`,
     `What you know about this computer (as of the start of the session):\n${environment.map(([label, value]) => `- ${label}: ${value}`).join('\n')}`,
@@ -103,7 +109,7 @@ export function buildSystemPrompt({ cwd, tools, profile, environment, extra, wit
     `${language ? `Answer in ${language}, whatever language the user writes in.` : 'Answer in the language the user writes in.'} Your answers are shown in a terminal that renders Markdown; keep them concise. A word like "@src/app.ts" in a message names a file or folder of the project. The user can send a message while you are still working; it then reaches you between two of your steps: take it into account right away.`,
   ];
   if (tools) {
-    parts.push(toolRules(without));
+    parts.push(toolRules(without, taskTools));
     if (!style || style.keepCodingInstructions) parts.push(CODING_RULES);
     const endings = attributionRules(attribution);
     if (endings) parts.push(endings);
@@ -127,7 +133,7 @@ export function standingParts({ standing, instructions }: Pick<AgentOptions, 'st
 
 /** What the instructions of the main assistant are made of. */
 export interface SessionPromptInput {
-  opts: Pick<AgentOptions, 'cwd' | 'mainAgent' | 'systemPrompt' | 'extraSystem' | 'style' | 'language' | 'attribution' | 'standing' | 'instructions'>;
+  opts: Pick<AgentOptions, 'cwd' | 'mainAgent' | 'systemPrompt' | 'extraSystem' | 'style' | 'language' | 'attribution' | 'standing' | 'instructions' | 'taskList'>;
   profile: SystemPromptInput['profile'];
   environment: SystemPromptInput['environment'];
   tools: boolean;
@@ -152,6 +158,7 @@ export function sessionSystemPrompt({ opts, profile, environment, tools, skills 
     attribution: opts.attribution,
     instructions: main?.omitInstructions ? [] : standingParts(opts),
     extra: extra || undefined,
+    taskTools: opts.taskList !== undefined,
   });
 }
 

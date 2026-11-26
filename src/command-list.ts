@@ -2,6 +2,8 @@ import { MODES } from './approval.js';
 import { EFFORTS, loadConfig } from './config.js';
 import { SETTINGS } from './settings.js';
 import { themeNames } from './theme.js';
+import { PERIODS } from './usage.js';
+import { VOICE_MODES } from './voice.js';
 import { pc, theme } from './ui.js';
 
 /**
@@ -26,6 +28,7 @@ const COMMAND_LIST = [
   { name: 'help', description: 'show this help' },
   { name: 'add-dir', args: '<folder>', description: 'let another folder count as part of the project' },
   { name: 'agents', args: '[new <name>]', description: 'show the sub-agents, or write a new one' },
+  { name: 'audit', description: 'what this session did: tool calls, approvals, file changes' },
   { name: 'branch', args: '[name]', description: 'go on in a copy of this conversation; the original stays as it is' },
   { name: 'btw', args: '<question>', description: 'ask something on the side; it does not become part of the conversation' },
   { name: 'cd', args: '<folder>', description: 'move the session to another folder' },
@@ -77,8 +80,9 @@ const COMMAND_LIST = [
   { name: 'theme', args: '[name]', description: 'the colours', options: () => themeNames() },
   { name: 'todos', description: "show the model's task list (also Ctrl+T)" },
   { name: 'tools', args: 'on|off', description: 'enable or disable tools (plain chat when off)', options: onOff },
-  { name: 'usage', description: 'tokens used: input, cached and output, for this session and in total' },
+  { name: 'usage', args: '[today|week|month|all]', description: 'tokens used and what they cost: this session, today, this week, this month, in all', options: () => [...PERIODS] },
   { name: 'vim', description: 'switch vim keys in the input line on or off' },
+  { name: 'voice', args: '[hold|tap|off]', description: 'speech input: hold Space (or tap it) on an empty line and talk', options: () => [...VOICE_MODES, 'off'] },
   { name: 'yes', args: 'on|off', description: 'allow everything without asking', options: onOff },
 ] as const satisfies readonly CommandSpec[];
 

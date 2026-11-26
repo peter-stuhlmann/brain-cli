@@ -92,9 +92,10 @@ describe('MCP servers that need a sign-in', () => {
     await expect(signIn('protected', server.url, (page) => agree(page))).rejects.toThrow('The server refused the sign-in: access_denied');
   });
 
-  it('refuses a browser that comes back without a code, or without the state it was sent with', async () => {
+  it('refuses a browser that comes back without a code; a call without the state it was sent with is turned away', async () => {
     await expect(signIn('protected', server.url, (page) => agree(page, (back) => back.searchParams.delete('code')))).rejects.toThrow('The browser came back without a code.');
-    await expect(signIn('protected', server.url, (page) => agree(page, (back) => back.searchParams.delete('state')))).rejects.toThrow(/state/);
+    // Anything else on this computer could call the address: only the answer to this sign-in counts, so it waits on.
+    await expect(signIn('protected', server.url, (page) => agree(page, (back) => back.searchParams.delete('state')), { timeoutMs: 1500 })).rejects.toThrow('No answer from the browser in time');
     expect(isSignedIn('protected', server.url)).toBe(false);
   });
 

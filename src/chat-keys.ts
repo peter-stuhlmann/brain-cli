@@ -28,6 +28,8 @@ export interface ChatCallbacks {
   onPasteImage?: (byKey: boolean) => void;
   onBackground?: () => boolean;
   onAction?: (action: UiAction) => boolean | void;
+  /** Space, for speech input; gets what the line holds and returns true when it took the key. */
+  onVoiceKey?: (draft: string) => boolean;
 }
 
 /** What the keys need from the Terminal. */
@@ -183,6 +185,8 @@ export class ChatKeys {
         if (this.draftBeforeEscape(field) !== '') return false;
         callbacks.onAction?.('rewind');
         return true;
+      case 'voice:pushToTalk':
+        return callbacks.onVoiceKey?.(draftOf(field)) ?? false;
     }
   }
 

@@ -13,14 +13,28 @@ Verbindet den Terminal-Agenten `brain` mit dem Editor. Die Erweiterung läuft in
 
 ## Bauen und installieren
 
-Es gibt keinen Build-Schritt und keine Abhängigkeiten. In diesem Ordner:
+Die Erweiterung ist in TypeScript geschrieben (`src/`) und braucht zur Laufzeit nichts außer VS Code ab Version 1.85. Im Hauptordner von brain:
 
 ```sh
-npx @vscode/vsce package --allow-missing-repository --skip-license
-code --install-extension brain-vscode-0.1.0.vsix
+npm install
+npm run package:vscode
+code --install-extension vscode-extension/brain-vscode-0.1.0.vsix
 ```
 
-`npx` lädt das Paketierwerkzeug beim ersten Mal aus dem Netz. Die beiden Schalter ersparen die Rückfragen, weil hier weder ein Repository noch eine Lizenzdatei eingetragen ist. Nach der Installation das Fenster neu laden.
+- `npm run package:vscode` übersetzt brain und die Erweiterung (nach `out/`) und packt daraus `brain-vscode-0.1.0.vsix`.
+- Das Paketierwerkzeug `@vscode/vsce` lädt `npx` beim ersten Mal aus dem Netz. Es braucht Node 22 oder neuer.
+- Ohne Kommandozeile geht die Installation auch in VS Code selbst: Ansicht *Erweiterungen*, Menü `…`, *Aus VSIX installieren…*.
+- Nach der Installation das Fenster neu laden.
+
+## Entwicklung
+
+- **Aufbau:**
+  - `src/extension.ts` ist der Einstieg, den VS Code lädt.
+  - `src/bridge.ts` enthält Server, Auswahl, Probleme, Diffs und Befehle.
+  - `src/requests.ts` liest und beantwortet Anfragen.
+  - `src/references.ts` bildet `@datei#L10-20`.
+- **Typen:** `src/editor-api.ts` beschreibt genau den Teil der VS-Code-API, den die Erweiterung nutzt. `extension.ts` übergibt das echte Modul `vscode`. Dabei prüft der Compiler gegen `@types/vscode` 1.85, dass es dazu passt.
+- **Tests:** Die Tests von brain lassen die Erweiterung gegen einen Nachbau dieser API laufen (`test/support/fake-vscode.ts`). Sie zählen zur Testabdeckung von 100 %, die `npm run coverage` verlangt.
 
 ## Wie brain und die Erweiterung sich finden
 

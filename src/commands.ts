@@ -21,7 +21,8 @@ export { chooseSession, describeEndpoint, describeProfile, recap, statusLine, tr
 /** What each command does, by its name. */
 export const HANDLERS: Record<CommandName, CommandHandler> = { ...CONVERSATION_COMMANDS, ...SETTING_COMMANDS, ...INFO_COMMANDS };
 
-export async function runCommand(line: string, context: ReplContext, signal: AbortSignal): Promise<CommandResult> {
+/** `onlyPrompts`: the user did not type the line, so only a skill or a prompt of an MCP server may run. */
+export async function runCommand(line: string, context: ReplContext, signal: AbortSignal, onlyPrompts = false): Promise<CommandResult> {
   const { agent, term, hub } = context;
   const text = line.slice(1).trim();
   const [typed = '', ...words] = text.split(/\s+/);
@@ -39,6 +40,10 @@ export async function runCommand(line: string, context: ReplContext, signal: Abo
     }
   }
 
+  if (onlyPrompts) {
+    say(pc.yellow(`/${typed} was not run: it does not come from you, and only skills and prompts of MCP servers run that way.`));
+    return {};
+  }
   const command = resolveCommand(typed.toLowerCase());
   if (typeof command === 'string') {
     say(pc.yellow(command));

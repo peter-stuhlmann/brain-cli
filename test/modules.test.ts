@@ -369,6 +369,24 @@ describe('@ mentions', () => {
     expect([...seen.keys()].sort()).toEqual([join(dir, 'my file.txt'), join(dir, 'src', 'a.ts')].sort());
   });
 
+  it('attaches only files of the project from a text the user did not type', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'brain-mention-outside-'));
+    try {
+      writeFileSync(join(outside, 'secret.txt'), 'key');
+      writeFileSync(join(outside, 'shot.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      const mention = `@src/a.ts and @${join(outside, 'secret.txt').replace(/\\/g, '/')} and @../not-there and ${join(outside, 'shot.png')}`;
+      const untyped = await attachMentions(mention, dir, new Map(), [], undefined, true);
+      expect(untyped.attached).toEqual([{ path: 'src/a.ts', kind: 'file', count: 2 }]);
+      expect(untyped.images).toEqual([]);
+      expect(untyped.problems).toEqual([expect.stringMatching(/secret\.txt was not attached: it is outside the project, and the message does not come from you\.$/)]);
+      // Typed by the user, it is attached.
+      const typed = await attachMentions(mention, dir, new Map());
+      expect(typed.attached.some((item) => item.path.endsWith('secret.txt'))).toBe(true);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it('does not attach what is too large or binary, and leaves other text alone', async () => {
     const seen = new Map<string, number>();
     const large = await attachMentions('see @big.log and @bin.dat', dir, seen);
@@ -446,11 +464,11 @@ describe('completions for the input line', () => {
   const values = (line: string) => suggestFor(line, files).map((s) => s.value);
 
   it('completes slash commands and shows what they do', () => {
-    expect(values('/us')).toEqual(['/usage']);
+    expect(values('/us')).toEqual(['/usage ']);
     expect(values('/c')).toEqual(['/cd ', '/clear', '/color ', '/compact ', '/config ', '/context', '/copy ']);
-    expect(suggestFor('/usage', files)[0]).toMatchObject({ label: '/usage', hint: expect.stringContaining('cached') });
+    expect(suggestFor('/usage', files)[0]).toMatchObject({ label: '/usage [today|week|month|all]', hint: expect.stringContaining('what they cost') });
     expect(values('/nothing')).toEqual([]);
-    expect(values('/')).toHaveLength(57);
+    expect(values('/')).toHaveLength(59);
   });
 
   it('completes the arguments of commands that have a fixed set', () => {

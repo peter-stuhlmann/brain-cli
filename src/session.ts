@@ -17,6 +17,8 @@ export interface Session {
   model: string;
   messages: ModelMessage[];
   usage: Usage;
+  /** What the conversation cost in US dollars, and the models whose price was not known. Older versions did not keep it. */
+  cost?: { usd: number; unpriced: string[] };
   /** The name the user gave the conversation (/rename, --name), if any. */
   name?: string;
   /** The conversation this one was branched off from (/branch, --fork-session). */

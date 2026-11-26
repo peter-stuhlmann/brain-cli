@@ -8,7 +8,7 @@ import { findIdes, ideLockDir, IdeLink, renderDiagnostics, type IdeDiagnostic, t
 import { EXTENSION_DIR, expectIdeError, extension, json, raw, Range, sleep, TabInputTextDiff, textEditor, until, Uri, useIdeSandbox, type Tab } from './support/int-ide-fake-editor.js';
 
 /**
- * The link to the editor end to end: the real extension (`vscode-extension/extension.js`)
+ * The link to the editor end to end: the real extension (`vscode-extension/src/`)
  * runs against a stand-in for VS Code, and `IdeLink` talks to its server as brain does.
  */
 
@@ -916,13 +916,27 @@ describe('the manifest of the extension', () => {
     expect(manifest.description).toBeTruthy();
     expect(manifest.engines.vscode).toMatch(/^\^1\.\d+\.0$/);
     expect(manifest.activationEvents).toEqual(['onStartupFinished']);
+    // What `npm run build` makes of src/extension.ts.
+    expect(manifest.main).toBe('./out/extension.js');
     expect(existsSync(join(EXTENSION_DIR, manifest.main))).toBe(true);
-    // Plain JavaScript with nothing to install or build.
+    expect(existsSync(join(EXTENSION_DIR, 'src', 'extension.ts'))).toBe(true);
+    // Nothing to install: the extension needs only Node and the editor. CommonJS, as VS Code loads it.
     expect(manifest.dependencies).toBeUndefined();
     expect(manifest.devDependencies).toBeUndefined();
     expect(manifest.scripts).toBeUndefined();
     expect(manifest.type).toBeUndefined();
     for (const name of ['README.md', '.vscodeignore']) expect(existsSync(join(EXTENSION_DIR, name))).toBe(true);
+  });
+
+  it('is checked against the API of the oldest VS Code it claims to run in', () => {
+    const own = JSON.parse(readFileSync(join(EXTENSION_DIR, '..', 'package.json'), 'utf8'));
+    expect(`^${own.devDependencies['@types/vscode']}`).toBe(manifest.engines.vscode);
+  });
+
+  it('ships the license of brain, and only what the editor runs', () => {
+    expect(readFileSync(join(EXTENSION_DIR, 'LICENSE'), 'utf8')).toBe(readFileSync(join(EXTENSION_DIR, '..', 'LICENSE'), 'utf8'));
+    const ignored = readFileSync(join(EXTENSION_DIR, '.vscodeignore'), 'utf8').split(/\r?\n/);
+    expect(ignored).toEqual(expect.arrayContaining(['src/**', 'tsconfig.json', '**/*.map']));
   });
 
   it('exports what VS Code calls, and the factory the tests use', () => {

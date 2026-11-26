@@ -90,13 +90,15 @@ describe('what the session shows about itself', () => {
     expect(describeProfile({ provider: 'openai', model: 'm', name: 'main' })).toBe('main: m (openai · default endpoint)');
   });
 
-  it('usageReport: per model when there are several', () => {
+  it('usageReport: for a span of time each model, the dearest first, and of the same cost the one with more input', () => {
     mkdirSync(ws.configDir, { recursive: true });
-    const usage = (input: number) => ({ requests: 1, input, cached: 0, cacheWrite: 0, output: 1 });
-    writeFileSync(join(ws.configDir, 'usage.json'), JSON.stringify({ since: '2026-01-01T00:00:00.000Z', total: usage(30), models: { 'small (openai)': usage(10), 'large (openai)': usage(20) } }));
-    const report = usageReport();
+    const usage = (input: number, cost: number) => ({ requests: 1, input, cached: 0, cacheWrite: 0, output: 1, cost });
+    const day = { 'small (openai)': usage(10, 1), 'large (openai)': usage(20, 1), 'dear (openai)': usage(5, 3) };
+    writeFileSync(join(ws.configDir, 'usage.json'), JSON.stringify({ since: '2026-01-01T00:00:00.000Z', total: usage(35, 0), models: {}, days: { '2026-01-02': day } }));
+    const report = usageReport(undefined, 'all');
+    expect(report.indexOf('dear (openai)')).toBeLessThan(report.indexOf('large (openai)'));
     expect(report.indexOf('large (openai)')).toBeLessThan(report.indexOf('small (openai)'));
-    expect(report).toContain('counted since 2026-01-01');
+    expect(report).toContain('Tokens are counted since 2026-01-01, costs per day since 2026-01-02.');
   });
 
   it('statusLine: what is active, and less of it where there is less room', () => {

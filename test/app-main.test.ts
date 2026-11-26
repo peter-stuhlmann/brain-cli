@@ -1,4 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { USAGE } from '../src/cli-options.js';
@@ -115,6 +117,13 @@ describe('the subcommands', () => {
     expect((await run(['plugins', 'list'])).stderr).toBe(plugin.stderr);
   });
 
+  it('brain mcp list starts no server the administrator blocked', async () => {
+    ws.writeConfig({ profiles: {}, mcpServers: { blocked: { command: 'this-program-does-not-exist-anywhere' } } });
+    const r = await run(['mcp', 'list'], { loadPolicy: () => ({ deniedMcpServers: ['blocked'] }) });
+    expect(r.code).toBe(0);
+    expect(r.stderr + r.stdout).toContain('not started: the administrator has blocked it');
+  });
+
   it('brain plugin follows the marketplaces the administrator allows', async () => {
     const r = await run(['plugin', 'marketplace', 'add', 'https://example.com/elsewhere.git'], { loadPolicy: () => ({ strictKnownMarketplaces: ['company/plugins'] }) });
     expect(r.code).toBe(1);
@@ -124,9 +133,47 @@ describe('the subcommands', () => {
   it('brain usage shows the totals', async () => {
     const r = await run(['usage']);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain('Token usage');
-    expect(r.stdout).toContain('All sessions');
+    expect(r.stdout).toContain('Costs are in US dollars');
+    expect(r.stdout).toContain('All time');
     expect(r.stdout).not.toContain('This session');
+    const month = await run(['usage', 'month']);
+    expect(month.code).toBe(0);
+    expect(month.stdout).toContain('Usage: this month');
+    const wrong = await run(['usage', 'year']);
+    expect(wrong.code).toBe(1);
+    expect(wrong.stderr).toContain('Usage: brain usage [today|week|month|all]');
+  });
+
+  it('fetches the price list in the background when a model in use is not local, unless it is switched off', async () => {
+    let asked = 0;
+    const server = createServer((_req, res) => {
+      asked++;
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ 'cloud-small': { input_cost_per_token: 0.000001, output_cost_per_token: 0.000002, mode: 'chat' } }));
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const list = `http://127.0.0.1:${(server.address() as AddressInfo).port}/prices.json`;
+    try {
+      // Only local models: nothing to look up.
+      expect((await run(['-p', 'hi', ...ws.endpoint()], { env: ws.env({ BRAIN_PRICE_LIST_URL: list }) })).code).toBe(0);
+      expect(asked).toBe(0);
+      // The small model is somewhere else, but the list is switched off in the config.
+      const config = { profiles: { cloud: { provider: 'openai-compatible', model: 'cloud-small', baseURL: 'https://cloud.invalid/v1' } }, models: { small: '@cloud' }, priceList: false };
+      ws.writeConfig(config);
+      await run(['-p', 'hi', ...ws.endpoint()], { env: ws.env({ BRAIN_PRICE_LIST_URL: list }) });
+      expect(asked).toBe(0);
+      ws.writeConfig({ ...config, priceList: undefined });
+      await run(['-p', 'hi', ...ws.endpoint()]); // the tests name no list ("off")
+      expect(asked).toBe(0);
+      await run(['-p', 'hi', ...ws.endpoint()], { env: ws.env({ BRAIN_PRICE_LIST_URL: list }) });
+      for (const end = Date.now() + 10_000; !existsSync(join(ws.configDir, 'prices.json')); ) {
+        if (Date.now() > end) throw new Error('the price list was not kept');
+        await new Promise((wait) => setTimeout(wait, 20));
+      }
+      expect(asked).toBe(1);
+      expect(JSON.parse(readFileSync(join(ws.configDir, 'prices.json'), 'utf8')).prices['cloud-small']).toEqual({ input: 1, output: 2 });
+    } finally {
+      await new Promise((done) => server.close(done));
+    }
   });
 
   it('brain doctor: 0 when nothing fails, 1 when something does', async () => {

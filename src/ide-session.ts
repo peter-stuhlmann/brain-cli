@@ -50,7 +50,7 @@ export class IdeSession {
     // IdeLink.connect does not use `this`: it can be called on its own.
     const { cwd, approver, find = findIdes, connect = IdeLink.connect } = this.opts;
     const found = find(cwd);
-    if (!found.length) return 'No editor with the brain extension is open for this folder. Install it from vscode-extension/ (see its README) and open the folder there.';
+    if (!found.length) return 'No editor with the brain extension is open for this folder. Install it from vscode-extension/ (VS Code) or jetbrains-plugin/ (JetBrains IDEs), see their READMEs, and open the folder there.';
     let link: EditorLink | undefined;
     for (const info of found) {
       try {

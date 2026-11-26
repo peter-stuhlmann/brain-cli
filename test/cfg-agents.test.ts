@@ -152,9 +152,9 @@ describe('parseAgentFile', () => {
     expect(parsed.hooks?.SubagentStop?.map((hook) => hook.command)).toEqual(['echo sub', 'echo stop']);
   });
 
-  it('leaves out what does not fit, and the short names of Claude models', () => {
+  it('leaves out what does not fit, and "inherit" as the model', () => {
     const parsed = parseAgentFile(
-      head(['description: d', 'model: sonnet', 'maxTurns: 0', 'background: no', 'isolation: copy', 'permissionMode: wild', 'mcpServers: []', 'memory: team', 'effort: extreme', 'omitInstructions: true', 'tools: " , "']),
+      head(['description: d', 'model: inherit', 'maxTurns: 0', 'background: no', 'isolation: copy', 'permissionMode: wild', 'mcpServers: []', 'memory: team', 'effort: extreme', 'omitInstructions: true', 'tools: " , "']),
       'a.md',
     );
     expect(parsed).toEqual({

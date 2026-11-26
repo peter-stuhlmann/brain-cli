@@ -1,5 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { realpathSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { errorText } from './agent/errors.js';
+import { showable } from './text.js';
 import { pc, type Choice, type Terminal } from './ui.js';
 
 /**
@@ -70,8 +73,19 @@ const QUESTION: Record<ApprovalKind, string> = {
 const TWO_WORD = new Set(
   'git npm pnpm yarn npx bun deno cargo go docker kubectl dotnet pip pip3 python python3 py node make gh brew composer php uv gradle mvn'.split(' '),
 );
-/** Never offered as a "don't ask again" rule. */
-const RISKY = new Set('rm rmdir del erase rd remove-item ri sudo su doas dd mkfs format shutdown reboot chmod chown kill taskkill stop-process'.split(' '));
+/**
+ * Never offered as a "don't ask again" rule: commands that destroy, and those that run whatever
+ * else they are given (a rule for `find` would also allow `find -exec`, one for `sh` any script).
+ */
+const RISKY = new Set(
+  [
+    'rm rmdir del erase rd remove-item ri sudo su doas dd mkfs format shutdown reboot chmod chown kill taskkill stop-process',
+    'find sed awk gawk xargs sh bash zsh fish dash ksh pwsh powershell cmd env eval exec iex invoke-expression start-process perl ruby',
+    'curl wget invoke-webrequest iwr invoke-restmethod irm',
+  ]
+    .join(' ')
+    .split(' '),
+);
 /**
  * Commands that only look at things. They run without a question, like the read tools do.
  * READ_ONLY matches by the first one or two words, READ_ONLY_EXACT only the whole command
@@ -86,7 +100,13 @@ const READ_ONLY = new Set([
   ...['git status', 'git diff', 'git log', 'git show', 'git rev-parse', 'git ls-files', 'git blame', 'git describe'],
 ]);
 /** Git options that write a file, run a program or read files outside the repository. */
-const GIT_NOT_READ_ONLY = /--output|--no-index|--ext-diff|--textconv/;
+const GIT_NOT_READ_ONLY = /--output|--no-index|--ext-diff|--textconv|--contents/;
+/**
+ * What makes a looking command do more: an address of another computer (`\\host\share`, which
+ * Windows calls at once), the environment variables with their keys (`env:` in PowerShell), and the
+ * options of `tree` and `file` that write a file.
+ */
+const NOT_ONLY_LOOKING = /(^| )(\\\\|\/\/)|(^| )(['"]?)(env|variable):|^tree\b.* -o|^file\b.* -[a-z]*c/;
 const READ_ONLY_EXACT = new Set([
   ...['date', 'hostname', 'git branch', 'git branch -a', 'git branch -r', 'git branch --show-current', 'git tag', 'git remote', 'git remote -v', 'git stash list'],
   ...['node --version', 'node -v', 'npm --version', 'npm -v', 'npm ls', 'npm list', 'python --version', 'python3 --version', 'go version', 'cargo --version'],
@@ -100,7 +120,8 @@ const READ_ONLY_EXACT = new Set([
  */
 export function commandPrefix(command: string): string | undefined {
   const text = command.trim();
-  if (!text || /[;&|`<>\n(){}]/.test(text)) return undefined;
+  // Control characters count as chaining too: PowerShell ends a statement at a carriage return.
+  if (!text || /[;&|`<>(){}]|[^\P{Cc}\t ]|[\u2028\u2029]/u.test(text)) return undefined;
   const words = text.split(/\s+/);
   const first = words[0]!.toLowerCase();
   const second = words[1];
@@ -114,16 +135,51 @@ export function commandPrefix(command: string): string | undefined {
  */
 export function commandPrefixes(command: string): string[] {
   const found = new Set<string>();
-  for (const part of command.split(/[;&|\n(){}`]+|\$\(/)) {
-    // Leading variable assignments, and words that only run what follows them, are skipped.
-    const words = part.trim().split(/\s+/).filter(Boolean);
-    while (words.length && (/^[A-Za-z_]\w*=/.test(words[0]!) || /^(sudo|doas|env|command|exec|nohup|time)$/i.test(words[0]!))) words.shift();
-    if (!words.length) continue;
-    const first = words[0]!.toLowerCase();
-    found.add(first);
-    if (words[1]) found.add(`${first} ${words[1].toLowerCase()}`);
+  for (const words of commandParts(command)) {
+    found.add(words[0]!);
+    if (words[1]) found.add(`${words[0]} ${words[1]}`);
   }
   return [...found];
+}
+
+/** Words that only run the command after them, with their own options: `sudo -n rm` runs rm. */
+const WRAPPERS = /^(sudo|doas|env|command|exec|nohup|time|nice|xargs|timeout|stdbuf|builtin)$/;
+
+/** A program as it is called, however it is written: `\rm`, `/bin/rm` and `rm.exe` are all `rm`. */
+const programName = (word: string) => word.replace(/^\\+/, '').split(/[\\/]/).pop()!.replace(/\.(exe|cmd|bat|com)$/, '');
+
+/**
+ * Each command of a command line as its words, in lower case: also those in a chain, a pipe,
+ * `$(\u2026)`, and in quotes (`sh -c 'rm -rf x'` holds `rm -rf x`). Leading variable assignments and
+ * words that only run what follows them are left out, and the program is named plainly.
+ */
+function commandParts(command: string): string[][] {
+  const parts: string[][] = [];
+  const text = command.toLowerCase();
+  // The line without its quotes ("rm" is rm), and what each quote holds as a line of its own.
+  const lines = [text.replace(/['"]/g, ''), ...[...text.matchAll(/'([^']*)'|"([^"]*)"/g)].map((quote) => quote[1] ?? quote[2]!)];
+  // Every control character but the tab ends a part: a carriage return separates statements in PowerShell.
+  for (const part of lines.flatMap((line) => line.split(/(?:[;&|(){}`\u2028\u2029]|[^\P{Cc}\t])+|\$\(/u))) {
+    const words = part.trim().split(/\s+/).filter(Boolean);
+    for (;;) {
+      if (words.length && /^[a-z_]\w*=/.test(words[0]!)) words.shift();
+      else if (words.length && WRAPPERS.test(programName(words[0]!))) {
+        words.shift();
+        // The options of the wrapper, and the time of `timeout 5`, are not the command.
+        while (words.length && (words[0]!.startsWith('-') || /^\d/.test(words[0]!))) words.shift();
+      } else break;
+    }
+    if (!words.length) continue;
+    words[0] = programName(words[0]!);
+    if (words[0]) parts.push(words);
+  }
+  return parts;
+}
+
+/** Whether a rule for a command ("shell:git push --force") covers one of the commands of a command line. */
+function coversCommand(rule: string, command: string): boolean {
+  const wanted = rule.split(/\s+/);
+  return commandParts(command).some((words) => wanted.every((word, i) => words[i] === word));
 }
 
 /** True for a simple command that changes nothing, e.g. `git status` or `Get-Date`. */
@@ -132,6 +188,7 @@ export function isReadOnlyCommand(command: string): boolean {
   if (prefix === undefined) return false;
   const whole = command.trim().toLowerCase().split(/\s+/).join(' ');
   if (prefix.startsWith('git ') && GIT_NOT_READ_ONLY.test(whole)) return false;
+  if (NOT_ONLY_LOOKING.test(whole)) return false;
   return READ_ONLY.has(prefix) || READ_ONLY_EXACT.has(whole);
 }
 
@@ -141,6 +198,26 @@ function isWithin(path: string, dir: string): boolean {
   const [p, d] = [norm(path), norm(dir)];
   return p === d || p.startsWith(`${d}/`);
 }
+
+/**
+ * Where a path really is, with the links on its way followed: of the part that exists, and with
+ * the rest (a file still to be made) added. A link in the project could otherwise lead outside it.
+ */
+export function realPath(path: string, real: (path: string) => string = realpathSync.native): string {
+  const missing: string[] = [];
+  for (let current = resolve(path); ; current = dirname(current)) {
+    try {
+      return join(real(current), ...missing.reverse());
+    } catch {
+      // A disk that is not there (Z:\ without a drive Z) has no link on its way either.
+      if (dirname(current) === current) return join(current, ...missing.reverse());
+      missing.push(basename(current));
+    }
+  }
+}
+
+/** Folders in which brain, Git and editors keep what runs or acts on its own: changed only after asking. */
+const PROTECTED_FOLDERS = new Set(['.git', '.brain', '.claude', '.vscode', '.idea', '.husky']);
 
 export interface ApprovalRequest {
   kind: ApprovalKind;
@@ -156,6 +233,8 @@ export interface ApprovalRequest {
   readOnly?: boolean;
   /** Shell: the command runs inside the sandbox, which is what makes it safe to run without asking. */
   sandboxed?: boolean;
+  /** Shell: a command that only reads does more here (the repository's config names programs for it), so it is asked about. */
+  notReadOnly?: boolean;
   /** Who asks, when it is not the assistant the user is talking to: a sub-agent working in the background. */
   asker?: string;
   /**
@@ -209,6 +288,10 @@ export class Approver {
   onPrompt?: (message: string) => void;
   /** Told when something was refused: by a rule, by plan mode, or by the user. For the result of a headless run. */
   onDenied?: (request: ApprovalRequest, why: string, scope: CallScope | undefined) => void;
+  /** Told of every decision: `denial` is null when it may happen; `how` says who or what decided (for the audit record). */
+  onDecided?: (request: ApprovalRequest, denial: string | null, how: string, scope: CallScope | undefined) => void;
+  /** Who or what made the last decision; requests are decided one at a time. */
+  private decidedBy = '';
   /** "Don't ask" mode: what is not allowed already is refused instead of asked about. */
   dontAsk = false;
   /**
@@ -289,6 +372,7 @@ export class Approver {
   request(request: ApprovalRequest): Promise<string | null> {
     const scope = callScope.getStore(); // read now: by the time the request is decided, another call may be running
     const run = this.queue.then(() => this.decide(request, scope)).then((answer) => {
+      this.onDecided?.(request, answer, this.decidedBy, scope);
       if (answer !== null) this.onDenied?.(request, answer, scope);
       return answer;
     });
@@ -307,7 +391,10 @@ export class Approver {
     if (kind === 'web' || kind === 'mcp' || kind === 'read') return `${kind}:${subject.toLowerCase()}`;
     if (kind !== 'shell') return undefined;
     const prefix = commandPrefix(subject);
-    return prefix && !RISKY.has(prefix.split(' ')[0]!) ? `shell:${prefix}` : undefined;
+    if (!prefix) return undefined;
+    // "git" alone (as in `git -c alias.x='!cmd' x`) or "node" alone (`node -e …`) would allow everything that program does.
+    const [first, second] = prefix.split(' ');
+    return RISKY.has(first!) || (TWO_WORD.has(first!) && !second) ? undefined : `shell:${prefix}`;
   }
 
   /**
@@ -324,8 +411,8 @@ export class Approver {
         const rule = this.rule(kind, subject);
         return rule ? has(rule) : undefined;
       }
-      for (const prefix of commandPrefixes(subject)) if (set.has(`shell:${prefix}`)) return `shell:${prefix}`;
-      return undefined;
+      // A rule may name more than the first two words: "shell:git push --force".
+      return [...set].find((rule) => rule.startsWith('shell:') && rule.length > 'shell:'.length && coversCommand(rule.slice('shell:'.length), subject));
     }
     if (kind === 'web') {
       const host = subject.toLowerCase();
@@ -346,73 +433,100 @@ export class Approver {
     if (!this.freeFolders.includes(dir)) this.freeFolders.push(dir);
   }
 
+  /**
+   * The folders in which "accept edits" changes files without asking: those of the project. Outside
+   * them, in their folders of `PROTECTED_FOLDERS` and in `never` (brain's own settings), it still asks.
+   * Until this is set, the mode holds everywhere.
+   */
+  limitEdits(folders: () => string[], never: string[] = []): void {
+    this.editFolders = { folders, never };
+  }
+
+  private editFolders?: { folders: () => string[]; never: string[] };
+
+  /** Whether "accept edits" covers a change of this file (of none named: only while there is no limit). */
+  private editableWithoutAsking(file: string | undefined): boolean {
+    if (!this.editFolders) return true;
+    if (file === undefined) return false;
+    const real = realPath(file);
+    if (this.editFolders.never.some((dir) => isWithin(real, realPath(dir)))) return false;
+    const home = this.editFolders.folders().map((dir) => realPath(dir)).find((dir) => isWithin(real, dir));
+    return home !== undefined && !relative(home, real).split(/[\\/]/).some((part) => PROTECTED_FOLDERS.has(part.toLowerCase()));
+  }
+
   private preApproved(request: ApprovalRequest): boolean {
     const { kind, subject, sandboxed } = request;
     if (this.autoApprove) return true;
-    if (kind === 'edit' && subject && this.freeFolders.some((dir) => isWithin(subject, dir))) return true;
+    if (kind === 'edit' && subject && this.freeFolders.some((dir) => isWithin(realPath(subject), realPath(dir)))) return true;
     if (this.covering(this.allowed, request, false) || (this.granted.length && this.covering(this.granted, request, false))) return true;
     if (kind === 'shell' && sandboxed) return true;
-    if (kind === 'edit') return this.mode === 'edits';
-    return kind === 'shell' && subject !== undefined && isReadOnlyCommand(subject);
+    if (kind === 'edit') return this.mode === 'edits' && this.editableWithoutAsking(subject);
+    return kind === 'shell' && subject !== undefined && !request.notReadOnly && isReadOnlyCommand(subject);
   }
 
   /** In plan mode only things that change nothing may happen. */
-  private allowedInPlanMode({ kind, subject, readOnly }: ApprovalRequest): boolean {
+  private allowedInPlanMode({ kind, subject, readOnly, notReadOnly }: ApprovalRequest): boolean {
     if (kind === 'web' || kind === 'read') return true;
     if (kind === 'mcp') return Boolean(readOnly);
-    return kind === 'shell' && subject !== undefined && isReadOnlyCommand(subject);
+    return kind === 'shell' && subject !== undefined && !notReadOnly && isReadOnlyCommand(subject);
+  }
+
+  /** Notes who or what decided, and gives the decision back. */
+  private by(how: string, denial: string | null): string | null {
+    this.decidedBy = how;
+    return denial;
   }
 
   private async decide(request: ApprovalRequest, scope?: CallScope): Promise<string | null> {
     const { kind, details, showAlways, subject, group } = request;
     // What is forbidden stays forbidden, whatever else is allowed.
     const forbidden = this.covering(this.denied, request, true);
-    if (forbidden) return forbiddenBy(forbidden);
+    if (forbidden) return this.by(`the rule "${forbidden}"`, forbiddenBy(forbidden));
     // Plan mode of the session holds for its sub-agents too, whatever their own mode says.
     const planning = request.mode === 'plan' || this.mode === 'plan';
-    if (planning && !this.allowedInPlanMode(request)) return PLAN_DENIED;
+    if (planning && !this.allowedInPlanMode(request)) return this.by('plan mode', PLAN_DENIED);
     // A rule, or a hook, can also ask for a question where none would be needed otherwise.
     const mustAsk = this.covering(this.asking, request, true) ?? (scope?.decision === 'ask' ? 'a hook' : undefined);
-    const byMode = request.mode === 'bypassPermissions' || (request.mode === 'acceptEdits' && kind === 'edit');
+    const byMode = request.mode === 'bypassPermissions' || (request.mode === 'acceptEdits' && kind === 'edit' && this.editableWithoutAsking(subject));
     if (!mustAsk && (scope?.decision === 'allow' || byMode || this.preApproved(request))) {
       if (showAlways && details) this.term.log(details);
-      return null;
+      return this.by(scope?.decision === 'allow' ? 'a hook' : byMode ? 'the permission mode of a sub-agent' : 'a rule or the mode', null);
     }
     // In "don't ask" mode what is not allowed already is refused instead of asked about.
     if (this.dontAsk || request.mode === 'dontAsk') {
       if (details && showAlways) this.term.log(details);
-      return DONT_ASK_DENIED;
+      return this.by("don't-ask mode", DONT_ASK_DENIED);
     }
     // Hooks get the chance to answer before the user is asked. This also works where nobody can be asked.
     const answered = await this.onPermissionRequest?.(request, scope).catch(() => undefined);
     if (answered?.behavior === 'allow') {
       if (details) this.term.log(details);
-      return null;
+      return this.by('a hook', null);
     }
-    if (answered?.behavior === 'deny') return `A hook of the user denied this${answered.message ? `: ${answered.message}` : '.'} Do not retry it; continue differently.`;
+    if (answered?.behavior === 'deny') return this.by('a hook', `A hook of the user denied this${answered.message ? `: ${answered.message}` : '.'} Do not retry it; continue differently.`);
     if (this.reviewInEditor && kind === 'edit' && subject && request.proposed !== undefined && !request.asker) {
       this.onPrompt?.(`brain wants to change ${subject}; the change is shown in your editor`);
       this.term.log(pc.dim(`  The change is shown in your editor: accept or reject it there.`));
       const verdict = await this.reviewInEditor(subject, request.proposed).catch(() => undefined);
-      if (verdict === 'accepted') return null;
-      if (verdict === 'rejected') return DENIED;
+      if (verdict === 'accepted') return this.by('the user, in the editor', null);
+      if (verdict === 'rejected') return this.by('the user, in the editor', DENIED);
     }
     if (this.promptTool) {
       // Asked for with --permission-prompt-tool: that tool decides instead of the user.
       const verdict = await this.promptTool(request, scope).catch((err: unknown) => ({ behavior: 'deny' as const, message: `the approval tool failed: ${errorText(err)}` }));
-      if (verdict.behavior === 'allow') return null;
-      return `This was denied${verdict.message ? `: ${verdict.message}` : '.'} Do not retry it; continue differently.`;
+      if (verdict.behavior === 'allow') return this.by('the approval tool', null);
+      return this.by('the approval tool', `This was denied${verdict.message ? `: ${verdict.message}` : '.'} Do not retry it; continue differently.`);
     }
     if (request.asker) {
       // Asked from the background: say who wants it and what, since the call's headline is not on screen.
       this.term.section();
-      this.term.log(`  ${pc.bold(`The sub-agent "${request.asker}" in the background wants ${WANTS[kind]}`)}${subject ? `: ${subject}` : ''}`);
+      this.term.log(`  ${pc.bold(`The sub-agent "${showable(request.asker)}" in the background wants ${WANTS[kind]}`)}${subject ? `: ${showable(subject)}` : ''}`);
     }
     if (details) this.term.log(details);
     if (!this.term.interactive) {
       const how = mustAsk ? `the rule "${mustAsk}" asks for a question each time` : `Pass --yes or --allow ${kind}`;
       this.term.log(pc.yellow(`  Denied: ${LABEL[kind]} need approval and there is no terminal to ask. ${mustAsk ? `(${how})` : `${how}.`}`));
-      return DENIED;
+      return this.by('no terminal to ask', DENIED);
     }
     if (details) this.term.log();
 
@@ -420,7 +534,7 @@ export class Approver {
     const rule = mustAsk || !subject ? undefined : this.rule(kind, subject);
     const choices: Array<Choice<string>> = [{ label: 'Yes', value: 'yes', key: 'y' }];
     if (rule && subject) {
-      const what = kind === 'shell' ? `"${rule.slice('shell:'.length)}" commands` : kind === 'mcp' ? 'this tool' : kind === 'read' ? `anything in ${subject}` : subject;
+      const what = kind === 'shell' ? `"${rule.slice('shell:'.length)}" commands` : kind === 'mcp' ? 'this tool' : kind === 'read' ? `anything in ${showable(subject)}` : showable(subject);
       choices.push({ label: `Yes, and don't ask again for ${what} this session`, value: rule, key: 'a' });
     }
     // A broader rule: every tool of the MCP server, or every action of this kind. Never for shell commands.
@@ -433,12 +547,12 @@ export class Approver {
     }
     choices.push({ label: 'No', value: 'no', key: 'n' });
 
-    this.onPrompt?.(`brain needs your approval ${WANTS[kind]}${subject ? `: ${subject}` : ''}`);
+    this.onPrompt?.(`brain needs your approval ${WANTS[kind]}${subject ? `: ${showable(subject)}` : ''}`);
     // Indented so the question sits inside the tool call it belongs to.
     const answer = await this.term.select(QUESTION[kind], choices, 0, '  ');
     if (answer === null) this.term.log(`  ${QUESTION[kind]} ${pc.yellow('No')}`);
-    if (answer === null || answer === 'no') return DENIED;
+    if (answer === null || answer === 'no') return this.by('the user', DENIED);
     if (answer !== 'yes') this.allowed.add(answer);
-    return null;
+    return this.by('the user', null);
   }
 }

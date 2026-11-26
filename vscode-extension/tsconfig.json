@@ -1,0 +1,14 @@
+{
+  // The strict settings of brain itself. The extension is CommonJS, as VS Code loads it:
+  // this folder's package.json names no "type", so NodeNext emits `require`.
+  // VS Code 1.85, the oldest the manifest allows, runs Node 18: hence ES2022.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "outDir": "out",
+    "rootDir": "src",
+    "types": ["node", "vscode"]
+  },
+  "include": ["src"]
+}

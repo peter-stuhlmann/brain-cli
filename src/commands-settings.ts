@@ -13,6 +13,7 @@ import { findStyle } from './styles.js';
 import { currentTheme, setTheme, themeNames } from './theme.js';
 import { GLYPH, pc, theme } from './ui.js';
 import { isRecord } from './values.js';
+import { findRecorder, isVoiceMode, recorderHint, voiceModeOf } from './voice.js';
 import { messageOf } from './error-text.js';
 
 /** The commands that change how the session works: the model, the mode and rules, the settings, the look, the folder. */
@@ -96,6 +97,10 @@ function applySetting(context: ReplContext, key: string, value: unknown): void {
     case 'outputStyle':
       agent.style = findStyle(styles, typeof value === 'string' ? value : undefined);
       break;
+    case 'voice.enabled':
+    case 'voice.mode':
+      if (context.voice) context.voice.mode = voiceModeOf({ ...context.settings?.voice, [key.slice('voice.'.length)]: value });
+      break;
     case 'permissions.defaultMode':
       approver.mode = value === 'plan' ? 'plan' : value === 'acceptEdits' ? 'edits' : 'ask';
       approver.dontAsk = value === 'dontAsk';
@@ -130,6 +135,12 @@ function config({ context, words, say }: CommandCall): void {
     // The settings in force are a plain object read from JSON: its parts are objects too.
     if (context.settings) setInForce(context.settings as Record<string, unknown>, info.key, stored);
     say(stored === undefined ? `${info.key} is back to its default (${info.fallback}).` : `${info.key} is ${JSON.stringify(stored)} now.`);
+    // A model for a size that cannot be used is said at once, not at its first request.
+    if (info.key.startsWith('models.')) {
+      for (const problem of context.agent.tiers.problems(context.agent.profile)) say(pc.yellow(problem));
+      // A model for images brings the create_image tool along, or takes it away.
+      context.agent.refreshTools();
+    }
   } catch (err) {
     say(pc.yellow(messageOf(err)));
   }
@@ -267,7 +278,7 @@ function permissions({ context: { approver, term }, words, say }: CommandCall): 
     const rule = rest.join(' ');
     if (!rule) return say(pc.yellow(`Give the rule: /permissions ${kind} <rule>, e.g. "shell:npm test" or "web:example.com"`));
     // Written the way Claude Code writes rules ("Bash(npm test)") or brain's way ("shell:npm test").
-    const translated = rules([rule]);
+    const translated = rules([rule], kind !== 'allow');
     if (!translated.length) return say(pc.yellow(`"${rule}" is no rule brain knows, or one that needs no rule (reading and searching in the project are always allowed).`));
     approver.add(kind, translated);
     say(`Added "${rule}" to the rules that ${kind === 'allow' ? 'allow' : kind === 'ask' ? 'always ask' : 'forbid'}, for this session.`);
@@ -294,8 +305,28 @@ function statusline({ context, arg, say }: CommandCall): { send: string } | void
   say(off ? 'The status line command is switched off.' : `The status line runs "${arg}" from now on.`);
 }
 
+/** /voice: speech input on (by holding or tapping Space) or off. Without a word it switches. */
+function voiceCommand({ context, arg, say }: CommandCall): void {
+  const { voice, agent, settings } = context;
+  if (!voice) return say(pc.yellow('Speech input works in an interactive session only.'));
+  const wanted = arg.trim().toLowerCase() || (voice.mode === 'off' ? (settings?.voice?.mode === 'tap' ? 'tap' : 'hold') : 'off');
+  if (wanted !== 'off' && !isVoiceMode(wanted)) return say(pc.yellow('/voice takes hold, tap or off.'));
+  voice.mode = wanted;
+  const kept = { ...settings?.voice, enabled: wanted !== 'off', ...(wanted === 'off' ? {} : { mode: wanted }) };
+  saveIfPossible(() => {
+    setUserSetting('voice.enabled', String(kept.enabled));
+    if (wanted !== 'off') setUserSetting('voice.mode', wanted);
+  });
+  if (settings) settings.voice = kept;
+  if (wanted === 'off') return say('Speech input is off.');
+  say(wanted === 'hold' ? 'Speech input is on: hold Space on an empty input line while you talk, and let go to stop.' : 'Speech input is on: tap Space on an empty input line to start, and again to stop.');
+  if (!agent.transcriber) say(pc.yellow('But there is no model that writes down speech: set one with /config models.voice <model> (e.g. whisper-1), or check the model again with brain config check.'));
+  if (!(context.recorder ?? findRecorder)()) say(pc.yellow(`But nothing on this system can record from the microphone. ${recorderHint(process.platform)}`));
+}
+
 export const SETTING_COMMANDS = {
   config,
+  voice: voiceCommand,
   effort,
   model,
   profile,

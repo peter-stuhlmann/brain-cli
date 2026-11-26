@@ -52,6 +52,7 @@ export const ACTIONS = [
   'history:search',
   'task:background',
   'message:rewind',
+  'voice:pushToTalk',
 ] as const;
 
 /** What a key can be bound to. */
@@ -90,6 +91,8 @@ export const DEFAULT_BINDINGS: Array<{ context: (typeof CONTEXTS)[number]; bindi
       'alt+v': 'chat:imagePaste',
       'ctrl+x ctrl+k': 'chat:killAgents',
       'escape escape': 'chat:clearInput',
+      // Only with speech input on (/voice), and only on an empty line; otherwise Space types a space.
+      space: 'voice:pushToTalk',
     },
   },
   {
@@ -373,7 +376,7 @@ export function loadKeybindings(file: string): { bindings: KeyBinding[]; problem
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text.replace(/^﻿/, ''));
+    parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
   } catch (err) {
     return { bindings: resolveBindings().bindings, problems: [`${file} cannot be read as JSON (${errorMessage(err)}); the usual keys apply`] };
   }

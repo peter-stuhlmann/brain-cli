@@ -1,6 +1,6 @@
 import { isAbsolute, relative } from 'node:path';
 import { DENIED, FORBIDDEN, PLAN_DENIED } from './approval.js';
-import { truncate } from './text.js';
+import { showable, truncate } from './text.js';
 import type { Todo } from './tools/index.js';
 import { preview } from './layout.js';
 import { GLYPH, pc, theme } from './theme.js';
@@ -18,6 +18,10 @@ const TOOL_TITLE: Record<string, string> = {
   shell_output: 'Output of',
   shell_stop: 'Stop',
   todo_write: 'Tasks',
+  task_create: 'Add task',
+  task_update: 'Update task',
+  task_get: 'Look at task',
+  task_list: 'Tasks',
   web_fetch: 'Fetch',
   web_search: 'Search the web for',
   view_image: 'Look at',
@@ -42,11 +46,19 @@ function shortPath(path: string, cwd = process.cwd()): string {
   return fromCwd.startsWith('..') || isAbsolute(fromCwd) ? path : fromCwd.replace(/\\/g, '/');
 }
 
+/**
+ * Shortens what a call is about to fit `room`, unless it held control characters: then all of it is
+ * shown, so that no part of a command that hides something is cut away.
+ */
+function fit(text: string, room: number, odd: boolean): string {
+  return odd ? text : truncate(text, room);
+}
+
 /** One line that says what a tool call does, e.g. "● Read src/cli.ts". */
 export function describeCall(name: string, input: unknown, columns = process.stderr.columns || 80): string {
-  const { title, detail } = callLabel(name, input);
+  const { title, detail, odd } = callLabel(name, input);
   const room = Math.max(20, columns - title.length - 4);
-  return `${theme.tool(GLYPH.bullet)} ${pc.bold(title)} ${truncate(detail, room)}`.trimEnd();
+  return `${theme.tool(GLYPH.bullet)} ${pc.bold(title)} ${fit(detail, room, odd)}`.trimEnd();
 }
 
 /**
@@ -55,9 +67,11 @@ export function describeCall(name: string, input: unknown, columns = process.std
  * `depth` is the level of the sub-agent; the calls of a sub-agent's sub-agent stand further in.
  */
 export function describeNestedCall(name: string, input: unknown, whose = '', depth = 1, columns = process.stderr.columns || 80): string {
-  const { title, detail } = callLabel(name, input);
+  const { title, detail, odd } = callLabel(name, input);
+  const owner = showable(whose);
   const margin = `  ${`${GLYPH.bar}   `.repeat(Math.max(0, depth - 1))}${GLYPH.bar} `;
-  return pc.dim(`${margin}${truncate(`${whose ? `${whose}: ` : ''}${title} ${detail}`.trim(), Math.max(20, columns - margin.length - 2))}`);
+  const line = `${owner ? `${owner}: ` : ''}${title} ${detail}`.trim();
+  return pc.dim(`${margin}${fit(line, Math.max(20, columns - margin.length - 2), odd || owner !== whose)}`);
 }
 
 /** The arguments of a call as the model gave them: an object, or nothing usable. */
@@ -65,7 +79,11 @@ function argumentsOf(input: unknown): object {
   return typeof input === 'object' && input !== null ? input : {};
 }
 
-function callLabel(name: string, input: unknown): { title: string; detail: string } {
+/**
+ * The title and the detail of a call, e.g. "Run" and the command, as they can be shown: what the
+ * model wrote with its control characters made visible. `odd` says that it held some.
+ */
+function callLabel(name: string, input: unknown): { title: string; detail: string; odd: boolean } {
   const args = argumentsOf(input);
   const field = (key: string): unknown => Reflect.get(args, key);
   const str = (key: string) => {
@@ -102,7 +120,15 @@ function callLabel(name: string, input: unknown): { title: string; detail: strin
       detail = str('id') ?? '';
       break;
     case 'todo_write':
+    case 'task_list':
       detail = '';
+      break;
+    case 'task_create':
+      detail = str('subject') ?? '';
+      break;
+    case 'task_update':
+    case 'task_get':
+      detail = `#${str('taskId') ?? '?'}${str('status') ? ` ${str('status')}` : ''}`;
       break;
     case 'web_fetch':
       detail = str('url') ?? '';
@@ -137,7 +163,9 @@ function callLabel(name: string, input: unknown): { title: string; detail: strin
       detail = Object.keys(args).length ? JSON.stringify(args) : '';
     }
   }
-  return { title, detail: detail.replace(/\s+/g, ' ').trim() };
+  const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
+  const shown = oneLine(showable(detail));
+  return { title: showable(title), detail: shown, odd: shown !== oneLine(detail) };
 }
 
 /** The text before its last line (trimmed), and the last line, e.g. the output of a command and its exit code. */
@@ -148,8 +176,12 @@ function splitLastLine(text: string): [body: string, last: string] {
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-/** A short account of a tool result; the model gets the full output. */
-export function summarize(name: string, output: string): string {
+/**
+ * A short account of a tool result; the model gets the full output. The output comes from outside
+ * brain (a command, a file, a server), so its control characters are shown, not obeyed.
+ */
+export function summarize(name: string, result: string): string {
+  const output = showable(result);
   if (output === DENIED) return pc.yellow('Denied');
   if (output === PLAN_DENIED) return pc.yellow('Not done: plan mode is on');
   if (output.startsWith(FORBIDDEN)) return pc.yellow(`Forbidden by the rule ${/\(([^)]*)\)/.exec(output)?.[1] ?? ''}`.trimEnd());
@@ -194,12 +226,14 @@ export function summarize(name: string, output: string): string {
   }
 }
 
+/** The task list as a checklist. The model wrote the tasks, so their control characters are shown, not obeyed. */
 export function renderTodos(todos: Todo[]): string {
   return todos
     .map((todo) => {
-      if (todo.status === 'completed') return `  ${pc.green(GLYPH.done)} ${pc.dim(pc.strikethrough(todo.content))}`;
-      if (todo.status === 'in_progress') return `  ${theme.accent(GLYPH.doing)} ${pc.bold(todo.content)}`;
-      return `  ${pc.dim(GLYPH.todo)} ${todo.content}`;
+      const content = showable(todo.content);
+      if (todo.status === 'completed') return `  ${pc.green(GLYPH.done)} ${pc.dim(pc.strikethrough(content))}`;
+      if (todo.status === 'in_progress') return `  ${theme.accent(GLYPH.doing)} ${pc.bold(content)}`;
+      return `  ${pc.dim(GLYPH.todo)} ${content}`;
     })
     .join('\n');
 }
@@ -217,9 +251,10 @@ export function renderResult(name: string, input: unknown, output: string, full 
     const todos: Todo[] = Array.isArray(given) ? given : [];
     return todos.length ? renderTodos(todos) : underCall(pc.dim('empty'));
   }
-  return underCall(full ? pc.dim(output.trimEnd() || '(no output)') : summarize(name, output));
+  return underCall(full ? pc.dim(showable(output).trimEnd() || '(no output)') : summarize(name, output));
 }
 
+/** What is printed below a call that failed. The message may come from outside brain, e.g. a server: its control characters are shown. */
 export function renderError(message: string): string {
-  return underCall(pc.red(preview(message, 3)));
+  return underCall(pc.red(preview(showable(message), 3)));
 }

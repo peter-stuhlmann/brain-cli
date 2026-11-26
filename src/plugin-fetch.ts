@@ -54,6 +54,10 @@ export const isOwnerRepo = (named: string) => OWNER_REPO.test(named);
  */
 export async function fetchRepository(address: string, ref?: string, sha?: string): Promise<string> {
   if (sha !== undefined && !/^[0-9a-f]{7,64}$/i.test(sha)) throw new PluginError(`"${sha}" is not a commit of a Git repository.`);
+  // A plugin runs programs: what comes over the network unencrypted could be changed on its way. This computer is fine.
+  if (/^(git|http):\/\//i.test(address) && !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(address)) {
+    throw new PluginError(`${address} would be fetched without encryption, and a plugin runs programs. Use its https:// or ssh address.`);
+  }
   const target = freshFolder();
   try {
     // A commit can be anywhere in the history, so all of it is fetched; for a branch or a tag its tip is enough.

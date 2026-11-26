@@ -753,7 +753,9 @@ describe('what the session has', () => {
     await s.ready();
     await run(s, '/doctor', 'brain doctor');
     await s.tty.waitFor('a plugin is broken');
-    await run(s, '/usage', 'Token usage');
+    await run(s, '/usage', 'Costs are in US dollars');
+    await run(s, '/usage week', 'Usage: this week');
+    await run(s, '/usage year', '/usage takes today, week, month, all.');
     await s.tty.waitFor('This session');
     await run(s, '/sandbox', 'Commands run without a sandbox, under the usual rules for asking.');
     await run(s, '/ide', 'There is no editor to connect to.');

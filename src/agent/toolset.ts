@@ -13,6 +13,8 @@ import type { AgentOptions, NotificationType } from './options.js';
 import { askUser, enterPlanMode, exitPlanMode, scheduleTools, watchCommand } from './session-tools.js';
 import type { SessionWorktree } from './session-worktree.js';
 import type { SessionSkills } from './skills.js';
+import type { ImageMaker } from '../media.js';
+import type { Task } from '../tasks.js';
 import { imageFiles } from './steering.js';
 import type { SubAgents } from './subagents.js';
 import { tooManyMcpTools, toolSearchTool } from './tool-search.js';
@@ -43,6 +45,12 @@ export interface ToolsetSession {
   readonly skills: Skill[];
   /** Show the whole output of each tool, not a summary. */
   readonly verbose: boolean;
+  /** False when the model cannot read images: it is then offered no tool to look at one. */
+  readonly seesImages: boolean;
+  /** Asks the hooks of the user about a new task or the end of one; returns their reason when they refuse. */
+  taskHook(event: 'TaskCreated' | 'TaskCompleted', task: Task): Promise<string | undefined>;
+  /** What makes images in this session, if anything does: then the model is offered create_image. */
+  readonly imageMaker: ImageMaker | undefined;
   notify(type: NotificationType, message: string): void;
   hook(event: HookEvent, details: Record<string, unknown>, signal?: AbortSignal, extra?: HookConfig): Promise<HookOutcome>;
 }
@@ -95,6 +103,7 @@ export class SessionToolset {
         return opts.standing?.forFile(file);
       },
       warn: (text) => opts.term.log(pc.yellow(text)),
+      audit: (entry) => opts.audit?.record(entry),
     };
   }
 
@@ -126,6 +135,7 @@ export class SessionToolset {
       seen: host.seen,
       backup: (file, before) => {
         // A file counts with the content it had before its first change in this turn.
+        opts.audit?.record({ event: 'file', path: file, change: before === null ? 'created' : 'changed' });
         const files = host.turnFiles();
         if (files && !(file in files)) {
           files[file] = before;
@@ -134,7 +144,9 @@ export class SessionToolset {
       },
       background: host.session.background,
       todos: (items) => (host.session.todos = items),
-      showImage: imageFiles(host.images),
+      tasks: host.opts.taskList ? { list: host.opts.taskList, hook: (event, task) => host.session.taskHook(event, task) } : undefined,
+      showImage: host.session.seesImages ? imageFiles(host.images) : undefined,
+      makeImage: host.session.imageMaker,
       detachable: (move) => {
         host.detachables.add(move);
         return () => host.detachables.delete(move);

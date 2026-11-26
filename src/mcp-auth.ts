@@ -202,8 +202,13 @@ export function launchDetached(command: string, args: string[]): void {
   }
 }
 
-/** Opens a web page in the user's browser. The address is printed as well, so it can be opened by hand. */
+/**
+ * Opens a web page in the user's browser. The address is printed as well, so it can be opened by hand.
+ * Only http and https are handed to the system: the address comes from the server, and the system
+ * would open a file, a share or any other kind of address with whatever program it has for it.
+ */
 export function openInBrowser(url: string, platform: NodeJS.Platform = process.platform, launch: typeof launchDetached = launchDetached): void {
+  if (!/^https?:\/\//i.test(url)) return;
   launch(...browserCommand(url, platform));
 }
 
@@ -243,6 +248,11 @@ export async function signIn(name: string, url: string, show: (page: string) => 
         response.writeHead(404).end();
         return;
       }
+      // Only the answer to this sign-in counts; anything else on this computer that calls is turned away.
+      if (target.searchParams.get('state') !== provider.storedState()) {
+        response.writeHead(400).end();
+        return;
+      }
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       response.end(returnPage(target.searchParams.has('error')));
       resolve(target.searchParams);
@@ -264,7 +274,8 @@ export async function signIn(name: string, url: string, show: (page: string) => 
     await auth(provider, {
       serverUrl: url,
       authorizationCode: code,
-      callbackState: answer.get('state') ?? undefined,
+      // The listener took only an answer with the state of this sign-in.
+      callbackState: answer.get('state')!,
       callbackIssuer: answer.get('iss') ?? undefined,
     });
   } catch (err) {

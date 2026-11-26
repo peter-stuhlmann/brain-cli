@@ -1,5 +1,5 @@
 import { canHighlight, highlightLine, type HighlightState } from './highlight.js';
-import { charWidth, width as textWidth } from './text.js';
+import { charWidth, showable, width as textWidth } from './text.js';
 import { COLOR, colorOf, GLYPH, pc, theme } from './theme.js';
 
 /**
@@ -327,8 +327,13 @@ export class MarkdownStream {
     return Math.max(20, this.opts.width() - 1);
   }
 
+  /**
+   * Takes the next piece of the answer. The model's text may hold control characters: they are
+   * shown, not obeyed, before any style of brain's own is added. A carriage return is dropped, as a
+   * "\r\n" may arrive cut in two.
+   */
   push(text: string): void {
-    for (const part of text.replace(/\r/g, '').split(/(\n)/)) {
+    for (const part of showable(text.replace(/\r/g, '')).split(/(\n)/)) {
       if (part === '\n') this.newline();
       else if (part) this.chars(part);
     }

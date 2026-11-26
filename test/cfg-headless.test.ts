@@ -150,7 +150,7 @@ describe('HeadlessOutput', () => {
 
   it('writes the result, with structured output and errors only when there are any', () => {
     vi.useFakeTimers({ now: 10_000 });
-    const info: ResultInfo = { sessionId: 's', ok: false, subtype: 'error_max_turns', result: 'stopped', started: 7_500, turns: 3, usage, structured: { a: 1 }, errors: ['too many steps'] };
+    const info: ResultInfo = { sessionId: 's', ok: false, subtype: 'error_max_turns', result: 'stopped', started: 7_500, turns: 3, usage, cost: 0.25, structured: { a: 1 }, errors: ['too many steps'] };
     const { output, lines } = collecting('json');
     output.denied({ kind: 'edit' }, 'no');
     output.result(info);
@@ -166,7 +166,7 @@ describe('HeadlessOutput', () => {
         num_turns: 3,
         result: 'stopped',
         session_id: 's',
-        total_cost_usd: 0,
+        total_cost_usd: 0.25,
         usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 4, cache_creation_input_tokens: 0 },
         permission_denials: [{ tool_name: 'edit', tool_input: {}, reason: 'no' }],
         structured_output: { a: 1 },
@@ -181,7 +181,7 @@ describe('HeadlessOutput', () => {
         num_turns: 3,
         result: 'stopped',
         session_id: 's',
-        total_cost_usd: 0,
+        total_cost_usd: 0.25,
         usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 3 },
         permission_denials: [{ tool_name: 'edit', tool_input: {}, reason: 'no' }],
       },
@@ -190,7 +190,7 @@ describe('HeadlessOutput', () => {
 
   it('writes no result for text: the answer was printed already', () => {
     const { output, lines } = collecting('text');
-    output.result({ sessionId: 's', ok: true, subtype: 'success', result: 'done', started: 0, turns: 1, usage });
+    output.result({ sessionId: 's', ok: true, subtype: 'success', result: 'done', started: 0, turns: 1, usage, cost: 0 });
     expect(lines).toEqual([]);
   });
 

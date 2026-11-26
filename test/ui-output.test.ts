@@ -100,6 +100,15 @@ describe('output on a terminal', () => {
     expect(await t.style('dim')).toMatchObject({ dim: true, italic: true });
   });
 
+  it('shows the control characters of the answer and the reasoning instead of obeying them', async () => {
+    const t = open();
+    t.term.thought('thinking\x1b[2K\x1b[1Gerased\r');
+    t.term.thought('\nmore');
+    t.term.out('safe\x1b[2K\x1b[1Gevil\n');
+    t.term.endLine();
+    expect((await t.screen()).split('\n')).toEqual(['thinking^[[2K^[[1Gerased', 'more', 'safe^[[2K^[[1Gevil']);
+  });
+
   it('separates blocks by a blank line in the chat, and ends an unfinished line before a status line', async () => {
     const t = open();
     t.term.chat = true;

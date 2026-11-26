@@ -20,7 +20,7 @@
   "extensionKind": [
     "workspace"
   ],
-  "main": "./extension.js",
+  "main": "./out/extension.js",
   "activationEvents": [
     "onStartupFinished"
   ],

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { fromMain, fromSubAgent } from './helpers.js';
-import { mcpServer, runPiped, workspace, type Workspace } from './support/app-kit.js';
+import { mcpServer, runPiped, Sink, workspace, type Workspace } from './support/app-kit.js';
 
 /** `brain -p` in the test process: the formats, the input stream, slash commands, the wait for the background, and the exit codes. */
 
@@ -320,13 +320,19 @@ describe('stopping while the background is waited for', () => {
       { text: 'Started it.', when: fromMain },
       { text: 'Too late.', delayMs: 3000, when: fromSubAgent },
     ];
-    const running = run(['-p', 'go', '--yes'], { events, backgroundWaitMs: 400 });
+    const stdout = new Sink();
+    // Long enough that only Ctrl+C can end the wait, however slowly the machine runs.
+    const running = run(['-p', 'go', '--yes'], { events, backgroundWaitMs: 20_000, stdout });
+    // Ctrl+C only once the answer is out, so that it stops the wait for the background and not the answer.
     await new Promise<void>((done) => {
-      const check = () => (ws.model.requests.length >= 3 ? done() : setTimeout(check, 10));
+      const check = () => (stdout.text.includes('Started it.') ? done() : setTimeout(check, 10));
       check();
     });
+    const pressed = Date.now();
     events.emit('SIGINT');
     const r = await running;
+    // The sub-agent would only be done after 3 s: the run ended because of Ctrl+C.
+    expect(Date.now() - pressed).toBeLessThan(2500);
     expect(r.stdout).toContain('Started it.');
     expect(r.stdout).not.toContain('Too late.');
   });

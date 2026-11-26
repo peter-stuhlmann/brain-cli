@@ -408,6 +408,27 @@ describe('images from the clipboard', () => {
     await s.leave();
   });
 
+  it('a model that cannot read images gets none: a paste is refused with a note, and a mentioned image is not sent', async () => {
+    const png = join(ws.dir, 'shot.png');
+    writeFileSync(png, Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8ffff3f0005fe02fea7d6a4c80000000049454e44ae426082', 'hex'));
+    const s = start({ repl: { clipboard: async () => png } });
+    s.agent.setProfile({ ...s.agent.profile, capabilities: { m: { images: false } } });
+    expect(s.agent.seesImages).toBe(false);
+    ws.model.script = [{ text: 'Only text.' }];
+    await s.ready();
+    await s.tty.press('ctrl+v');
+    await s.tty.waitFor('The model m cannot read images, so the image was not pasted.');
+    expect(await s.tty.screen()).toContain('brain config check');
+    expect(await s.tty.screen()).not.toContain('[Image #1]');
+    await s.say('look at @shot.png');
+    await s.tty.waitFor('Only text.');
+    expect(await s.tty.screen()).toContain('shot.png was not sent: the model m cannot read images.');
+    expect(JSON.stringify(ws.model.lastMessages.at(-1)!.content)).not.toContain('image_url');
+    // Nor is it offered a tool to look at one.
+    expect(ws.model.requests.at(-1)!.body.tools?.map((item) => item.function.name)).not.toContain('view_image');
+    await s.leave();
+  });
+
   it('a paste while one is being read is not taken twice; without the clipboard nothing is said for an empty paste', async () => {
     let release: (file: string | undefined) => void = () => undefined;
     const s = start({ repl: { clipboard: () => new Promise((done) => (release = done)) } });
@@ -439,6 +460,28 @@ describe('scheduled prompts and waiting', () => {
     await s.tty.press('ctrl+c');
     await s.tty.waitFor('job1: scheduled, for the last time (seven days are over)');
     await s.tty.waitFor('Still fine.');
+    await s.leave();
+  });
+
+  it("runs no command from a job of the model: its text goes to the model; the user's own /loop job runs as typed", async () => {
+    let now = Date.now();
+    const scheduler = new Scheduler({ now: () => now });
+    scheduler.create({ cron: '* * * * *', prompt: '!echo planted', recurring: false });
+    scheduler.create({ cron: '* * * * *', prompt: '/yes on', recurring: false });
+    scheduler.create({ cron: '* * * * *', prompt: '!echo mine', recurring: false, fromUser: true });
+    const ran: string[] = [];
+    const shell = async (command: string) => {
+      ran.push(command);
+      return { output: 'done', stdout: 'done', stderr: '', code: 0, timedOut: false };
+    };
+    ws.model.script = [{ text: 'Only text.' }, { text: 'Saw it.' }];
+    const s = start({ repl: { scheduler, shell, timing: { scheduleTickMs: 50 } } });
+    await s.ready();
+    now += 61_000;
+    await s.tty.waitFor('Saw it.');
+    expect(ran).toEqual(['echo mine']);
+    expect(await s.tty.screen()).toContain('/yes was not run: it does not come from you');
+    expect(JSON.stringify(ws.model.requests[0]!.body)).toContain('!echo planted');
     await s.leave();
   });
 

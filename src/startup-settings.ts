@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { fromClaudeSettings, type ClaudeFolders } from './claude-files.js';
 import { asPermissionMode, type PermissionMode } from './agents.js';
 import { Approver, MODES, type Mode } from './approval.js';
 import type { Options } from './cli-options.js';
@@ -22,13 +23,25 @@ import { pc, theme, type Terminal } from './ui.js';
 /** The places settings are read from. */
 export type SettingSource = 'user' | 'project' | 'local';
 
-/** Settings of a project that run commands or change what they see hold only once the user agreed to the project. */
+/**
+ * Settings of a project that run commands or change what they see hold only once the user agreed
+ * to the project; so do those that switch the user's safeguards off (see ACTING_KEYS in project.ts).
+ */
 function withoutActingSettings(settings: Settings): Settings {
   // Left out, not set to nothing: what the user set for themselves stays.
-  const { env: _env, apiKeyHelper: _helper, statusLine: _status, permissions, ...rest } = settings;
+  const { env: _env, apiKeyHelper: _helper, statusLine: _status, agent: _agent, cleanupPeriodDays: _days, disableAllHooks: _hooks, auditLog: _audit, permissions, ...rest } = settings;
   if (!permissions) return rest;
   const { defaultMode: _mode, additionalDirectories: _dirs, allow: _allow, ...limits } = permissions;
   return { ...rest, permissions: limits };
+}
+
+/**
+ * The settings of a project as they count. The folder for the model's notes is never taken from a
+ * project, agreed to or not: files in it are changed without asking (as in Claude Code).
+ */
+function fromProject(settings: Settings, agreed: boolean): Settings {
+  const { autoMemoryDirectory: _memory, ...rest } = agreed ? settings : withoutActingSettings(settings);
+  return rest;
 }
 
 /** The settings of the places that count, laid over each other; and which places those were. */
@@ -39,17 +52,28 @@ export function gatherSettings(
   flag: Settings | undefined,
   policy: Policy | undefined,
   agreed: boolean,
+  claude: ClaudeFolders = {},
 ): { settings: Settings; from: string[] } {
   const from: string[] = [];
   const layers: Settings[] = [];
+  /** Claude Code's settings file of a layer, as far as brain takes it; it comes before brain's own, which wins. */
+  const claudeLayer = (dir: string | undefined, name: string, ofProject: boolean) => {
+    const settings = dir ? fromClaudeSettings(readSettingsFile(join(dir, name))) : undefined;
+    if (!settings) return;
+    layers.push(ofProject ? fromProject(settings, agreed) : settings);
+    from.push(join(dir!, name));
+  };
   if (sources.has('user')) {
+    claudeLayer(claude.user, 'settings.json', false);
     layers.push(config);
     from.push(join(configDir(), 'config.json'));
   }
-  for (const [source, file] of [['project', projectSettingsFile(cwd)], ['local', localSettingsFile(cwd)]] as const) {
-    const settings = sources.has(source) ? readSettingsFile(file) : undefined;
+  for (const [source, file, name] of [['project', projectSettingsFile(cwd), 'settings.json'], ['local', localSettingsFile(cwd), 'settings.local.json']] as const) {
+    if (!sources.has(source)) continue;
+    claudeLayer(claude.project, name, true);
+    const settings = readSettingsFile(file);
     if (!settings) continue;
-    layers.push(agreed ? settings : withoutActingSettings(settings));
+    layers.push(fromProject(settings, agreed));
     from.push(file);
   }
   if (flag) {
@@ -95,6 +119,7 @@ export async function projectAgreement(project: ProjectSettings, cwd: string, te
       project.allow.length ? `the rules of ${files}` : '',
       project.acting.length ? `the settings ${project.acting.join(', ')}` : '',
       project.skills.length ? 'what the skills of this project allow themselves' : '',
+      project.agents.length ? 'what the sub-agents of this project do on their own' : '',
     ].filter(Boolean);
     term.log(pc.yellow(`Skipping ${what.join(' and ')}: start brain interactively once to allow them.`));
     return false;
@@ -110,8 +135,12 @@ export async function projectAgreement(project: ProjectSettings, cwd: string, te
   }
   if (project.allow.length) explain.push(`${hooks.length ? 'It' : `This folder (${pc.bold(files)})`} wants these to happen without asking: ${theme.tool(project.allow.join(', '))}`);
   if (project.acting.length) explain.push(`It sets what commands see or runs commands of its own: ${theme.tool(project.acting.join(', '))}`);
-  for (const skill of project.skills) explain.push(`The skill ${theme.tool(`/${skill.name}`)} of this folder allows itself: ${theme.tool(skill.rules.join(', '))}`);
-  const onlyHooks = !project.allow.length && !project.skills.length && !project.acting.length;
+  for (const skill of project.skills) {
+    const what = [...skill.rules, ...(skill.hooks ? ['hooks'] : [])];
+    explain.push(`The skill ${theme.tool(`/${skill.name}`)} of this folder allows itself: ${theme.tool(what.join(', '))}`);
+  }
+  for (const agent of project.agents) explain.push(`The sub-agent ${theme.tool(agent.name)} of this folder brings: ${theme.tool(agent.grants.join(', '))}`);
+  const onlyHooks = !project.allow.length && !project.skills.length && !project.acting.length && !project.agents.length;
   const agreed = await askToAgree(
     term,
     explain,
@@ -160,11 +189,11 @@ export function makeApprover({ values, config, flagSettings, settings, policy, p
   const flagRules = (values.allow ?? []).flatMap((list) => list.split(','));
   const claudeRules = rules(listOption([...(values.allowedTools ?? []), ...(values['allowed-tools'] ?? [])]));
   // "Bash(git push)" in --disallowedTools forbids that command; a plain tool name takes the tool away (see `bannedTools`).
-  const bannedRules = rules(bannedTools(values).filter((entry) => entry.includes('(')));
+  const bannedRules = rules(bannedTools(values).filter((entry) => entry.includes('(')), true);
   const permissions = effectivePermissions(policy, {
     allow: [...rules(config.permissions?.allow), ...flagRules, ...claudeRules, ...rules(flagSettings?.permissions?.allow)],
-    ask: [...rules(config.permissions?.ask), ...rules(flagSettings?.permissions?.ask)],
-    deny: [...rules(config.permissions?.deny), ...rules(flagSettings?.permissions?.deny), ...bannedRules],
+    ask: [...rules(config.permissions?.ask, true), ...rules(flagSettings?.permissions?.ask, true)],
+    deny: [...rules(config.permissions?.deny, true), ...rules(flagSettings?.permissions?.deny, true), ...bannedRules],
   });
   const wantsYes = Boolean(values.yes || values['dangerously-skip-permissions']);
   if (wantsYes && permissions.noYes) term.log(pc.yellow('--yes is switched off by the administrator of this computer; brain asks as usual.'));
@@ -177,6 +206,8 @@ export function makeApprover({ values, config, flagSettings, settings, policy, p
   }
   for (const skill of skills) {
     if (!ownRulesCount || (skill.source === 'project' && !agreed)) skill.allowedRules = [];
+    // Its hooks would run commands of the project: only once the user agreed to it.
+    if (skill.source === 'project' && !agreed) delete skill.hooks;
   }
   // The mode: --mode, --permission-mode, or the default mode of the settings.
   const permissionMode = asPermissionMode(values['permission-mode'] ?? settings.permissions?.defaultMode);

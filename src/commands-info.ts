@@ -2,21 +2,25 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { projectAgentsDir, userAgentsDir } from './agents.js';
+import { auditDir, describeEntry } from './audit.js';
 import { MODE_LABEL } from './approval.js';
 import { help, type CommandName } from './command-list.js';
 import { screenWidth, type CommandCall, type CommandHandler, type ReplContext } from './command-types.js';
 import { configDir } from './config.js';
 import { describeNow } from './context.js';
 import { renderChecks, runChecks } from './doctor.js';
+import { QUIET_GIT } from './git-config.js';
 import { describeHook, HOOK_EVENTS } from './hooks.js';
 import { promptUsage, type McpHub, type McpStatus } from './mcp.js';
+import { capabilitiesOf } from './capabilities.js';
+import { ROLE_LABEL, ROLES, type Role } from './model-tiers.js';
 import { describeContents } from './plugins.js';
 import { describeProfile, usageReport } from './session-reports.js';
 import { describeSource, skillUsage } from './skills.js';
 import { truncate } from './text.js';
 import { renderDiff } from './tools/index.js';
 import { GLYPH, pc, theme, type Choice } from './ui.js';
-import { formatTokens } from './usage.js';
+import { formatTokens, isPeriod, PERIODS } from './usage.js';
 import { messageOf } from './error-text.js';
 
 /** The commands that show what the session has: its state, its parts, its files, and the changes made. */
@@ -44,6 +48,7 @@ function status(call: CommandCall): void {
     ['Session', `${agent.sessionId}${agent.name ? ` ("${agent.name}")` : ''}`],
     ['Folder', cwd],
     ['Model', describeProfile(agent.profile)],
+    ...sizeRows(agent),
     ['Mode', approver.autoApprove ? 'everything is allowed without asking' : approver.dontAsk ? "don't ask" : MODE_LABEL[approver.mode]],
     ['Effort', agent.effort ?? (agent.thinking ? 'thinking on' : 'auto')],
     ['Output style', agent.style?.name ?? 'default'],
@@ -52,6 +57,18 @@ function status(call: CommandCall): void {
     ['MCP', (hub?.statuses ?? []).map((server) => `${server.name} (${server.state === 'connected' ? 'connected' : 'not connected'})`).join(', ') || 'none'],
     ['Extra folders', agent.directories.join(', ') || 'none'],
   ]);
+}
+
+/** The models for small, medium and large work, for making images and for speech, for /status. */
+function sizeRows(agent: ReplContext['agent']): Array<[string, string]> {
+  const own = new Map(agent.tiers.own(agent.profile));
+  const can = capabilitiesOf(agent.profile);
+  // Images and speech are only done by the model of the conversation when it can.
+  const itself = (role: Role) => (role === 'image' ? can.imageOutput : role === 'voice' ? can.audio : true);
+  return ROLES.map((role) => {
+    const label = ROLE_LABEL[role];
+    return [`${label[0]!.toUpperCase()}${label.slice(1)}`, own.get(role) ?? (itself(role) ? 'the model of the conversation' : 'none')];
+  });
 }
 
 /** /context: what the model is told about this computer, and how full its context is. */
@@ -68,9 +85,10 @@ function contextCommand(call: CommandCall): void {
 /** /diff: the uncommitted changes of the repository; where there are none, the files changed in this session. */
 async function diff({ context: { agent, term }, say }: CommandCall): Promise<void> {
   const cwd = agent.cwd;
-  const git = spawnSync('git', ['diff', 'HEAD', '--no-color'], { cwd, encoding: 'utf8', maxBuffer: 20_000_000, windowsHide: true });
+  // Brain's own look at the changes starts nothing the repository's config names (see git-config.ts).
+  const git = spawnSync('git', [...QUIET_GIT, 'diff', 'HEAD', '--no-color', '--no-ext-diff', '--no-textconv'], { cwd, encoding: 'utf8', maxBuffer: 20_000_000, windowsHide: true });
   if (git.status === 0 && git.stdout.trim()) {
-    const stat = spawnSync('git', ['diff', 'HEAD', '--stat', '--no-color'], { cwd, encoding: 'utf8', windowsHide: true }).stdout.trim();
+    const stat = spawnSync('git', [...QUIET_GIT, 'diff', 'HEAD', '--stat', '--no-color', '--no-ext-diff', '--no-textconv'], { cwd, encoding: 'utf8', windowsHide: true }).stdout.trim();
     await term.page('Uncommitted changes', [...stat.split('\n'), '', ...git.stdout.split('\n')]);
     return;
   }
@@ -265,9 +283,28 @@ const reload = (which: 'skills' | 'plugins'): CommandHandler => ({ context, say 
   say(again ? again() : pc.dim('Nothing to read again in this session.'));
 };
 
+/** /audit: the latest lines of the audit record of this session. */
+function auditCommand({ context: { agent, term }, say }: CommandCall): void {
+  const log = agent.auditLog;
+  if (!log) return say(pc.dim('No audit record is kept: the setting "auditLog" is false.'));
+  const lines = log.latest(30);
+  if (!lines.length) say(pc.dim('Nothing of this session is recorded yet.'));
+  else {
+    term.log(pc.bold('Audit record of this session'));
+    for (const line of lines) say(`  ${describeEntry(line)}`);
+  }
+  say(pc.dim(`The whole record, one JSON line each: ${auditDir()}`));
+}
+
 export const INFO_COMMANDS = {
   help: ({ context }) => context.term.log(help()),
-  usage: ({ context }) => context.term.log(usageReport(context.agent)),
+  audit: auditCommand,
+  usage: ({ context, arg, say }) => {
+    const period = arg.trim().toLowerCase();
+    if (!period) return context.term.log(usageReport(context.agent));
+    if (!isPeriod(period)) return say(pc.yellow(`/usage takes ${PERIODS.join(', ')}.`));
+    context.term.log(usageReport(context.agent, period));
+  },
   status,
   context: contextCommand,
   diff,
@@ -286,7 +323,7 @@ export const INFO_COMMANDS = {
   agents,
   memory,
   sandbox: ({ context, say }) => say(context.sandbox ?? 'Commands run without a sandbox, under the usual rules for asking.'),
-  ide: async ({ context, say }) => say(context.ide ? await context.ide() : pc.dim('There is no editor to connect to. Install the brain extension for VS Code (see vscode-extension/README.md).')),
+  ide: async ({ context, say }) => say(context.ide ? await context.ide() : pc.dim('There is no editor to connect to. Install the brain extension for VS Code (see vscode-extension/README.md) or the plugin for JetBrains IDEs (see jetbrains-plugin/README.md).')),
   keybindings: async ({ context, say }) => {
     if (context.keybindings) say(`Your key bindings are in ${await context.keybindings()}. They take effect when the file is saved.`);
     else say(pc.dim(`Key bindings are kept in ${join(configDir(), 'keybindings.json')}.`));

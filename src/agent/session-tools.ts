@@ -1,6 +1,6 @@
 import type { Approver } from '../approval.js';
 import { describeCron, type Job, type Scheduler } from '../cron.js';
-import { truncate } from '../text.js';
+import { showable, truncate } from '../text.js';
 import type { BackgroundShells } from '../tools/shell.js';
 import type { Question, SessionToolHost } from '../tools/session.js';
 import { GLYPH, pc, theme, type Terminal } from '../ui.js';
@@ -19,12 +19,13 @@ export async function askUser(term: Terminal, questions: Question[], signal?: Ab
   for (const question of questions) {
     if (signal?.aborted) return undefined;
     term.section();
-    if (question.header) term.log(`  ${theme.accent(question.header)}`);
+    if (question.header) term.log(`  ${theme.accent(showable(question.header))}`);
     const choices = [
-      ...question.options.map((option, i) => ({ label: option.label, hint: option.description, value: option.label, key: String(i + 1) })),
+      ...question.options.map((option, i) => ({ label: showable(option.label), hint: option.description === undefined ? undefined : showable(option.description), value: option.label, key: String(i + 1) })),
       { label: 'Something else: type it', value: OTHER, key: 'o' },
     ];
-    const picked = question.multiSelect ? await term.multiSelect(question.question, choices, '  ') : await term.select(question.question, choices, 0, '  ').then((one) => (one === null ? null : [one]));
+    const asked = showable(question.question);
+    const picked = question.multiSelect ? await term.multiSelect(asked, choices, '  ') : await term.select(asked, choices, 0, '  ').then((one) => (one === null ? null : [one]));
     if (picked === null) {
       answers.push('(the user did not answer)');
       continue;
@@ -45,7 +46,7 @@ export async function enterPlanMode(term: Terminal, approver: Approver, reason: 
   if (term.interactive) {
     term.stopSpinner();
     term.section();
-    const question = `The model wants to switch to plan mode${reason ? `: ${reason}` : ''}. In plan mode it only reads and searches.`;
+    const question = `The model wants to switch to plan mode${reason ? `: ${showable(reason)}` : ''}. In plan mode it only reads and searches.`;
     const answer = await term.select(question, [
       { label: 'Yes, switch to plan mode', value: true, key: 'y' },
       { label: 'No, go on as before', value: false, key: 'n' },

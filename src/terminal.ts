@@ -94,6 +94,8 @@ export class Terminal extends TerminalScreen {
   onBackground?: () => boolean;
   /** Called when a key asks the session for something; see `UiAction`. Returns true when something was done. */
   onAction?: (action: UiAction) => boolean | void;
+  /** Called on Space with speech input on (see voice.ts): `draft` is what the line holds; true when it took the key. */
+  onVoiceKey?: (draft: string) => boolean;
   /** The colour of the prompt of this session, by name ("red", "blue", …); undefined for the usual one. */
   promptColor?: string;
   /** Set while the model works and no input line is shown: only Ctrl+C and Esc are handled then. */

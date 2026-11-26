@@ -4,6 +4,7 @@ import { agentKind } from '../agents.js';
 import type { Approver } from '../approval.js';
 import type { Effort } from '../config.js';
 import { describeCall } from '../display.js';
+import type { ModelChoice } from '../model-tiers.js';
 import { renderSkill, type Skill } from '../skills.js';
 import type { ToolContext } from '../tools/index.js';
 import { runShell } from '../tools/shell.js';
@@ -47,6 +48,9 @@ export async function runSkillCommand(command: string, timeoutMs: number, signal
 
 /** What skills in use set for the running turn: model, effort, and tools that are not offered. */
 export interface TurnSkill {
+  /** The model a skill chose, as it is made, before an effort is put on it. */
+  chosen?: ModelChoice;
+  /** The model the steps of the turn are sent to. */
   model?: LanguageModel;
   effort?: Effort;
   banned: Set<string>;
@@ -54,20 +58,23 @@ export interface TurnSkill {
 
 /**
  * The settings of the turn once `skill` is in use as well, on top of those of skills used before in
- * the turn (`before`). `modelNamed` makes the model a skill names; `sessionModel` is the one of the session.
+ * the turn (`before`). `modelNamed` makes the model a skill names (a size, or the name of a model);
+ * `session` is the model of the session.
  */
-export function withSkill(skill: Skill, before: TurnSkill | undefined, modelNamed: (name: string) => LanguageModel, sessionModel: LanguageModel): TurnSkill {
-  const base = skill.model ? modelNamed(skill.model) : before?.model;
+export function withSkill(skill: Skill, before: TurnSkill | undefined, modelNamed: (name: string) => ModelChoice, session: ModelChoice): TurnSkill {
+  const own = skill.model ? modelNamed(skill.model) : undefined;
+  const chosen = own ?? before?.chosen;
   // The effort of a skill the model loads midway holds from its next step on: the model is asked with that level.
   const effort = skill.effort;
   const model = effort
     ? wrapLanguageModel({
         // A model of the session is always a model object of the SDK, never the name of one.
-        model: (base ?? sessionModel) as Parameters<typeof wrapLanguageModel>[0]['model'],
+        model: (chosen ?? session).model as Parameters<typeof wrapLanguageModel>[0]['model'],
         middleware: { specificationVersion: 'v4', transformParams: async ({ params }) => ({ ...params, reasoning: effort }) },
       })
-    : base;
+    : (own?.model ?? before?.model);
   return {
+    chosen,
     model,
     effort: skill.effort ?? before?.effort,
     banned: new Set([...(before?.banned ?? []), ...(skill.disallowedTools ?? [])]),

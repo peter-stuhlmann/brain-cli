@@ -1,6 +1,8 @@
-import { generateObject, generateText, jsonSchema, type LanguageModel, type ModelMessage, type SystemModelMessage, type ToolSet } from 'ai';
+import { generateObject, generateText, jsonSchema, type ModelMessage, type SystemModelMessage, type ToolSet } from 'ai';
 import { clearToolResults, cutIndex } from '../compact.js';
+import type { ResolvedProfile } from '../config.js';
 import { withContext } from '../context.js';
+import type { ModelChoice, Tier } from '../model-tiers.js';
 import { usageOfStep, type Usage } from '../usage.js';
 
 /**
@@ -18,10 +20,12 @@ const MAX_GUESS_CHARS = 200;
 /** What a request on the side needs of the session. */
 export interface SideRequestHost {
   readonly session: { readonly messages: ModelMessage[] };
-  readonly model: LanguageModel;
+  /** The model for work of a size (see model-tiers.ts). */
+  modelFor(tier: Tier): ModelChoice;
   instructions(): string | SystemModelMessage;
   tools(): ToolSet | undefined;
-  count(usage: Usage): void;
+  /** Counts what a request used, for the model of `profile` (the session's when it is left out). */
+  count(usage: Usage, profile?: ResolvedProfile): void;
 }
 
 /**
@@ -40,14 +44,16 @@ function shortened(messages: ModelMessage[]): ModelMessage[] {
 /** A request with the conversation that is answered without tools and is not kept in it. */
 async function onTheSide(host: SideRequestHost, content: string, signal: AbortSignal): Promise<string> {
   const tools = host.tools();
+  // Quick jobs: the small model does them.
+  const { model, profile } = host.modelFor('small');
   const result = await generateText({
-    model: host.model,
+    model,
     instructions: host.instructions(),
     messages: [...shortened(host.session.messages), { role: 'user', content }],
     ...declaredOnly(tools),
     abortSignal: signal,
   });
-  host.count(usageOfStep(result.usage));
+  host.count(usageOfStep(result.usage), profile);
   return result.text.trim();
 }
 
@@ -68,14 +74,15 @@ export async function guessNext(host: SideRequestHost, signal: AbortSignal): Pro
 }
 
 /** The result of the work as an object that fits a JSON schema (`--json-schema`). */
-export async function structured(host: Pick<SideRequestHost, 'session' | 'model' | 'count'>, schema: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+export async function structured(host: Pick<SideRequestHost, 'session' | 'modelFor' | 'count'>, schema: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+  const { model, profile } = host.modelFor('medium');
   const result = await generateObject({
-    model: host.model,
+    model,
     // The schema comes from the user as JSON; the SDK checks it when it builds the request.
     schema: jsonSchema(schema as Parameters<typeof jsonSchema>[0]),
     messages: [...shortened(host.session.messages), { role: 'user', content: 'Give the result of the work above as one JSON object that fits the schema you were given. Only data from the conversation; nothing invented.' }],
     abortSignal: signal,
   });
-  host.count(usageOfStep(result.usage));
+  host.count(usageOfStep(result.usage), profile);
   return result.object;
 }

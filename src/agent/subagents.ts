@@ -4,12 +4,14 @@ import { experimental_createSteering as createSteering, isStepCount, streamText,
 import { z } from 'zod';
 import type { AgentOptions } from './options.js';
 import { agentKind, BUILT_IN_AGENTS, READ_ONLY_AGENTS, type AgentDefinition } from '../agents.js';
-import type { Approval } from '../approval.js';
+import { realPath, type Approval } from '../approval.js';
 import { ContextTrimmer, estimateTokens } from '../compact.js';
 import { DEFAULT_CONTEXT_WINDOW, type Effort, type ResolvedProfile } from '../config.js';
 import { snapshotEnvironment, withContext } from '../context.js';
 import { describeNestedCall } from '../display.js';
 import type { HookConfig, HookEvent, HookOutcome } from '../hooks.js';
+import { capabilitiesOf } from '../capabilities.js';
+import { tierOf, type ModelChoice, type Tier } from '../model-tiers.js';
 import { createModel } from '../providers.js';
 import type { Skill } from '../skills.js';
 import { truncate } from '../text.js';
@@ -131,7 +133,11 @@ export interface SubAgentHost {
   prepareSkill(skill: Skill, args: string, signal?: AbortSignal): Promise<string>;
   hook(event: HookEvent, details: Record<string, unknown>, signal?: AbortSignal, extra?: HookConfig): Promise<HookOutcome>;
   toolContext(overrides: Partial<ToolContext>): ToolContext;
-  count(usage: Usage, modelKey: string): void;
+  /** The model for work of a size, and the one a definition names (a size, or the name of a model). */
+  modelFor(tier: Tier): ModelChoice;
+  modelNamed(name: string): ModelChoice;
+  /** Counts what a sub-agent used, for the model of `profile`. */
+  count(usage: Usage, profile: ResolvedProfile): void;
   makeWorktree(name: string): Promise<Worktree>;
   dropWorktree(tree: Worktree): Promise<void>;
   /** Gives a report to the main assistant: into the running turn, or with the next one. */
@@ -139,9 +145,9 @@ export interface SubAgentHost {
   notify(type: 'agent_completed', message: string): void;
 }
 
-/** True when `file` is `dir` or lies below it. */
+/** True when `file` is `dir` or lies below it, with links followed: a link in the folder must not lead out of it. */
 function isInside(file: string, dir: string): boolean {
-  const path = relative(dir, file);
+  const path = relative(realPath(dir), realPath(file));
   return path === '' || (!path.startsWith('..') && !isAbsolute(path));
 }
 
@@ -243,12 +249,20 @@ export class SubAgents {
     return custom;
   }
 
-  /** The model a sub-agent runs on: the one of the session, unless its definition names another. */
-  private modelFor(custom: AgentDefinition | undefined): { model: LanguageModel; profile: ResolvedProfile } {
-    if (!custom || (!custom.model && !custom.target)) return { model: this.host.model, profile: this.host.profile };
+  /**
+   * The model a sub-agent runs on. "explore" does quick work (the small model), "plan" big work
+   * (the large one); others run on the model of the session, unless their definition names
+   * a size, a model, or a profile of their own.
+   */
+  private modelFor(custom: AgentDefinition | undefined, kind: string): ModelChoice {
+    const { host } = this;
+    if (!custom) return kind === 'explore' ? host.modelFor('small') : kind === 'plan' ? host.modelFor('large') : { model: host.model, profile: host.profile };
+    if (!custom.target) return host.modelNamed(custom.model ?? 'inherit');
     let entry = this.models.get(custom.name);
     if (!entry) {
-      const profile: ResolvedProfile = { ...(custom.target ?? this.host.profile), ...(custom.model ? { model: custom.model } : {}) };
+      // With a profile of its own a size means nothing: it runs on the model of that profile.
+      const named = custom.model && !tierOf(custom.model) ? custom.model : undefined;
+      const profile: ResolvedProfile = { ...custom.target, ...(named ? { model: named } : {}) };
       entry = { model: createModel(profile), profile };
       this.models.set(custom.name, entry);
     }
@@ -328,6 +342,7 @@ export class SubAgents {
     const inCopy = tree ? join(tree.path, relative(tree.repo, host.opts.cwd)) : undefined;
     const cwd = inCopy && existsSync(inCopy) ? inCopy : (tree?.path ?? host.opts.cwd);
 
+    const { model, profile } = this.modelFor(custom, kind);
     // Images it looks at arrive in its own conversation, not in the main one.
     // A steering channel serves one generation; each round (after a SubagentStop hook) gets a new one.
     let steering = createSteering();
@@ -359,7 +374,7 @@ export class SubAgents {
           approver,
           seen: new Map(),
           todos: undefined,
-          showImage: imageFiles(images),
+          showImage: capabilitiesOf(profile).images === false ? undefined : imageFiles(images),
           busy: (label) => (live.quiet ? undefined : term.startSpinner(label, true)),
           detachable: undefined, // it is moved to the background as a whole, not command by command
           ...(tree && host.opts.sandbox ? { sandbox: host.opts.sandboxFor?.(tree.path) } : {}),
@@ -413,7 +428,6 @@ export class SubAgents {
       host.toolWrapHost,
     );
 
-    const { model, profile } = this.modelFor(custom);
     const window = profile.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
     const preloaded = await this.preloadSkills(custom, live, signal);
     const instructions = [
@@ -498,7 +512,7 @@ export class SubAgents {
         history = [...history, { role: 'user', content: withContext(`A check of the user that runs when you finish reported the following. Deal with it before you stop:\n${stop.reason}`) }];
       }
     } finally {
-      host.count(used, `${profile.model} (${profile.provider})`);
+      host.count(used, profile);
       this.running.delete(input);
       if (stats) Object.assign(stats, { calls, tokens: used.input + used.output });
       await servers?.close().catch(() => undefined);

@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs';
+import type { ClaudeFolders } from './claude-files.js';
 import { basename, join } from 'node:path';
 import { parseFrontmatter } from './frontmatter.js';
 import { configDir } from './config.js';
@@ -110,12 +111,16 @@ function parseStyle(text: string, file: string, source: OutputStyle['source']): 
  * All styles: the built-in ones, then the user's, the plugins' and the project's. A later
  * one replaces an earlier one of the same name (names are compared without regard to case).
  */
-export function loadOutputStyles(cwd: string, pluginDirs: Array<{ plugin: string; dir: string }> = []): { styles: OutputStyle[]; problems: string[] } {
+export function loadOutputStyles(cwd: string, pluginDirs: Array<{ plugin: string; dir: string }> = [], claude: ClaudeFolders = {}): { styles: OutputStyle[]; problems: string[] } {
   const byName = new Map<string, OutputStyle>(BUILT_IN.map((style) => [style.name, style]));
   const problems: string[] = [];
+  // Claude Code's folders come before brain's own of the same kind, so that brain's win.
+  const claudeOf = (root: string | undefined, source: 'user' | 'project') => (root ? [{ dir: join(root, 'output-styles'), source, prefix: '' }] : []);
   const places: Array<{ dir: string; source: OutputStyle['source']; prefix: string }> = [
+    ...claudeOf(claude.user, 'user'),
     { dir: join(configDir(), 'output-styles'), source: 'user', prefix: '' },
     ...pluginDirs.map(({ plugin, dir }) => ({ dir, source: 'plugin' as const, prefix: `${plugin}:` })),
+    ...claudeOf(claude.project, 'project'),
     { dir: join(cwd, '.brain', 'output-styles'), source: 'project', prefix: '' },
   ];
   for (const { dir, source, prefix } of places) {

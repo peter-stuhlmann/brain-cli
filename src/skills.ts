@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import type { ClaudeFolders } from './claude-files.js';
 import { dirname, join } from 'node:path';
 import { permissionRule, toolNames } from './compat.js';
 import { asEffort, configDir, type Effort } from './config.js';
@@ -79,7 +80,7 @@ const fieldList = (value: string | string[] | undefined): string[] =>
 /** A field as a text; undefined when it is a list or empty. */
 const fieldText = (value: string | string[] | undefined) => (typeof value === 'string' && value.trim() ? value.trim() : undefined);
 /** The rules of brain for entries of "allowed-tools", each once; entries that need no rule are left out. */
-const rulesOf = (entries: string[]) => [...new Set(entries.map(permissionRule).filter((rule): rule is string => Boolean(rule)))];
+const rulesOf = (entries: string[]) => [...new Set(entries.map((entry) => permissionRule(entry)).filter((rule): rule is string => Boolean(rule)))];
 
 /** Reads one skill from the text of its file. `name` is what the file is called by its place. */
 export function parseSkill(content: string, name: string, file: string, where: Pick<Skill, 'source' | 'pluginRoot'>): Skill {
@@ -116,8 +117,8 @@ function skillExtras(fields: Record<string, string | string[]>, raw: Record<stri
   const paths = fieldList(fields.paths);
   const banned = toolNames(fieldList(fields['disallowed-tools'] ?? fields.disallowedTools));
   return {
-    // The short names of Claude models mean nothing at another provider: the model of the session is used.
-    model: model && !/^(inherit|sonnet|opus|haiku|fable)$/i.test(model) ? model : undefined,
+    // "inherit" is the model of the session; a size, or Claude Code's names for one, is kept (see model-tiers.ts).
+    model: model && !/^inherit$/i.test(model) ? model : undefined,
     effort: asEffort(fieldText(fields.effort)),
     hooks: Object.keys(hooks).length ? hooks : undefined,
     paths: paths.length ? paths : undefined,
@@ -193,11 +194,19 @@ function skillsIn(root: string, where: Pick<Skill, 'source' | 'pluginRoot'>, pro
  * Loads all skills. On the same name the user's own wins over the project's; the skills of
  * plugins carry the name of the plugin and so never collide with them.
  */
-export function loadSkills(cwd: string, plugins: SkillPlugin[] = []): { skills: Skill[]; problems: string[] } {
+export function loadSkills(cwd: string, plugins: SkillPlugin[] = [], claude: ClaudeFolders = {}): { skills: Skill[]; problems: string[] } {
   const problems: string[] = [];
   const byName = new Map<string, Skill>();
-  for (const skill of skillsIn(join(cwd, '.brain'), { source: 'project' }, problems)) byName.set(skill.name, skill);
-  for (const skill of skillsIn(configDir(), { source: 'user' }, problems)) byName.set(skill.name, skill);
+  // Those of Claude Code's folders first, so that brain's own of the same name win.
+  const places: Array<[root: string | undefined, source: 'project' | 'user']> = [
+    [claude.project, 'project'],
+    [join(cwd, '.brain'), 'project'],
+    [claude.user, 'user'],
+    [configDir(), 'user'],
+  ];
+  for (const [root, source] of places) {
+    if (root) for (const skill of skillsIn(root, { source }, problems)) byName.set(skill.name, skill);
+  }
   for (const skill of pluginSkills(plugins, problems)) byName.set(skill.name, skill);
   return { skills: [...byName.values()].sort((a, b) => a.name.localeCompare(b.name)), problems };
 }

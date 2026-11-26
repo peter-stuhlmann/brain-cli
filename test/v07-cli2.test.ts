@@ -106,7 +106,7 @@ describe('loadPolicy', () => {
     const file = join(workDir, 'managed-settings.json');
     writeFileSync(file, '{ broken');
     expect(() => loadPolicy(file, 'linux')).toThrow(PolicyError);
-    writeFileSync(file, '﻿{"model":"with a byte order mark"}');
+    writeFileSync(file, '\uFEFF{"model":"with a byte order mark"}');
     expect(loadPolicy(file, 'linux')).toEqual({ model: 'with a byte order mark' });
     writeFileSync(file, 'null');
     expect(() => loadPolicy(file, 'linux')).toThrow('it is not a JSON object');
@@ -214,7 +214,7 @@ describe('settings.ts', () => {
 
   it('parseSettingsFlag reads JSON text or a file', () => {
     expect(parseSettingsFlag('  {"language":"Dutch"}  ', workDir)).toEqual({ language: 'Dutch' });
-    writeFileSync(join(workDir, 's.json'), '﻿{"effortLevel":"low"}');
+    writeFileSync(join(workDir, 's.json'), '\uFEFF{"effortLevel":"low"}');
     expect(parseSettingsFlag('s.json', workDir)).toEqual({ effortLevel: 'low' });
     expect(parseSettingsFlag(join(workDir, 's.json'), '/elsewhere')).toEqual({ effortLevel: 'low' });
     expect(() => parseSettingsFlag('{oops', workDir)).toThrow(SettingsError);
@@ -958,7 +958,7 @@ describe('the other names and the commands that hand the model a prompt', () => 
     expect(s.agent.messages).toEqual([]);
     expect(s.agent.sessionId).not.toBe(before);
     await s.run('/cost');
-    expect(s.text()).toContain('Token usage');
+    expect(s.text()).toContain('Costs are in US dollars');
     // The conversation before /reset is saved, so /continue offers it.
     s.selects.push(null);
     await s.run('/continue');
@@ -1222,7 +1222,7 @@ describe('headless.ts', () => {
     expect(() => readInputLine('{oops')).toThrow('The input stream has a line that is not JSON: {oops');
   });
 
-  const result = { sessionId: 's', ok: true, subtype: 'success' as const, result: 'done', started: Date.now(), turns: 1, usage: { requests: 1, input: 3, cached: 1, cacheWrite: 0, output: 2 } };
+  const result = { sessionId: 's', ok: true, subtype: 'success' as const, result: 'done', started: Date.now(), turns: 1, usage: { requests: 1, input: 3, cached: 1, cacheWrite: 0, output: 2 }, cost: 0 };
   const init = { sessionId: 's', cwd: '/w', model: 'm', tools: ['read_file'], mcpServers: [], permissionMode: 'default', slashCommands: [], agents: [], skills: [], plugins: [], outputStyle: 'default', version: '0.7.0' };
 
   it('HeadlessOutput writes nothing for text, only the result for json', () => {

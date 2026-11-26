@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { arch, homedir, release, version } from 'node:os';
 import { dirname, join } from 'node:path';
+import { QUIET_GIT } from './git-config.js';
 import { shellName } from './tools/shell.js';
 
 /**
@@ -73,7 +74,7 @@ export function describeSystem({ platform = process.platform, osRelease = '/etc/
 
 function describeGit(cwd: string): string | undefined {
   try {
-    const out = execFileSync('git', ['status', '--porcelain=v1', '--branch'], {
+    const out = execFileSync('git', [...QUIET_GIT, 'status', '--porcelain=v1', '--branch'], {
       cwd,
       encoding: 'utf8',
       timeout: 2000,

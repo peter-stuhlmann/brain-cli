@@ -70,12 +70,15 @@ function readSchema(value: string, cwd: string): Record<string, unknown> {
   return schema;
 }
 
-/** Resolves when a sub-agent in the background has ended, or at until (epoch ms), whichever comes first. */
-async function settledOrLater(agent: SessionSetup['agent'], until: number): Promise<void> {
-  let timer: NodeJS.Timeout | undefined;
-  const later = new Promise<void>((done) => (timer = setTimeout(done, Math.max(0, until - Date.now()))));
-  await Promise.race([agent.backgroundSettled(), later]);
+/** Resolves when a sub-agent in the background has ended, at until (epoch ms), or when the run is stopped, whichever comes first. */
+async function settledOrLater(agent: SessionSetup['agent'], until: number, signal: AbortSignal): Promise<void> {
+  let wake!: () => void;
+  const woken = new Promise<void>((done) => (wake = done));
+  const timer = setTimeout(wake, Math.max(0, until - Date.now()));
+  signal.addEventListener('abort', wake);
+  await Promise.race([agent.backgroundSettled(), woken]);
   clearTimeout(timer);
+  signal.removeEventListener('abort', wake);
 }
 
 /** Answers once and ends the session; returns the exit code: 0, 1 for a failure, 130 when it was stopped. */
@@ -122,7 +125,7 @@ export async function runOneShot(session: SessionSetup, { formats, headless, pro
   const errors: string[] = [];
   const answers = () => agent.messages.filter((message) => message.role === 'assistant').length;
   /** Where a run started: the result counts what came after, not what a resumed conversation held already. */
-  const mark = () => ({ at: Date.now(), usage: { ...agent.usage }, answers: answers() });
+  const mark = () => ({ at: Date.now(), usage: { ...agent.usage }, cost: agent.cost, answers: answers() });
   const report = (since: ReturnType<typeof mark>, outcome: TurnResult, structured?: unknown) =>
     headless?.result({
       sessionId: agent.sessionId,
@@ -132,6 +135,7 @@ export async function runOneShot(session: SessionSetup, { formats, headless, pro
       started: since.at,
       turns: answers() - since.answers,
       usage: lessUsage(agent.usage, since.usage),
+      cost: agent.cost - since.cost,
       structured,
       errors,
     });
@@ -162,7 +166,7 @@ export async function runOneShot(session: SessionSetup, { formats, headless, pro
   while (result === 'ok' && !turn.signal.aborted && Date.now() < waitUntil) {
     const answered = await agent.sendReports(turn.signal);
     if (answered) result = answered;
-    else if (agent.backgroundTasks.length) await settledOrLater(agent, waitUntil);
+    else if (agent.backgroundTasks.length) await settledOrLater(agent, waitUntil, turn.signal);
     else break;
   }
   // The result as data of a given shape.

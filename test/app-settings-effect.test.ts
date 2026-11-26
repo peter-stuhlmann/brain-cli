@@ -5,6 +5,9 @@ import { Approver } from '../src/approval.js';
 import { runCommand } from '../src/commands.js';
 import { resolveProfile } from '../src/config.js';
 import { renderResult } from '../src/display.js';
+import { ModelTiers } from '../src/model-tiers.js';
+import type { Settings } from '../src/settings.js';
+import { findRecorder, Recording, type RecorderSpec } from '../src/voice.js';
 import { listFiles } from '../src/tools/files.js';
 import { GLYPH } from '../src/ui.js';
 import { silentTerminal } from './helpers.js';
@@ -34,7 +37,10 @@ afterEach(async () => {
 const start = (setup: Parameters<typeof startRepl>[1] = {}) => (session = startRepl(ws, setup));
 const git = (...args: string[]) => execFileSync('git', args, { cwd: ws.dir, stdio: 'pipe' });
 /** The requests for a guess at the next message. */
-const guessRequests = () => ws.model.requests.filter((request) => JSON.stringify(request.body).includes('Guess the message I will most likely send you next'));
+const isGuess = (request: (typeof ws.model.requests)[number]) => JSON.stringify(request.body).includes('Guess the message I will most likely send you next');
+const guessRequests = () => ws.model.requests.filter(isGuess);
+/** What the user sent last, as the model received it. Not `lastUserMessage`: the next guess may already be asked for. */
+const lastSent = () => String(ws.model.requests.filter((request) => !isGuess(request)).at(-1)?.body.messages.filter((message) => message.role === 'user').at(-1)?.content);
 const until = async (check: () => boolean, ms = 15_000) => {
   for (const end = Date.now() + ms; !check(); ) {
     if (Date.now() > end) throw new Error('timed out waiting');
@@ -123,6 +129,164 @@ describe('respectGitignore', () => {
   });
 });
 
+describe('models', () => {
+  it('/config sets the model of a size, says at once when it cannot be used, and /status shows it', async () => {
+    const settings: Settings = {};
+    const tiers = new ModelTiers(
+      () => settings.models,
+      (name) => {
+        throw new Error(`Profile "${name}" not found.`);
+      },
+    );
+    ws.model.script = [{ text: 'Answer.' }];
+    const s = start({ repl: { settings }, agent: { tiers } });
+    await s.ready();
+    await s.say('/config models.small @gone');
+    await s.tty.waitFor('The model for small work is not used: Profile "gone" not found.');
+    await s.say('/config models.small tiny');
+    await s.tty.waitFor('models.small is "tiny" now.');
+    await s.say('/status');
+    await s.tty.waitFor(/Small work\s+tiny/);
+    expect(await s.tty.screen()).toMatch(/Medium work\s+the model of the conversation/);
+    await s.say('/btw which one?');
+    await s.tty.waitFor('Answer.');
+    expect(ws.model.requests.at(-1)?.body.model).toBe('tiny');
+    await s.say('/config models.small default');
+    await s.tty.waitFor('models.small is back to its default (the model of the conversation).');
+    await s.leave();
+  });
+});
+
+describe('speech input', () => {
+  /** A recorder that writes its file when its input ends, as the one of Windows does. */
+  const nodeRecorder: RecorderSpec = {
+    name: 'node',
+    file: process.execPath,
+    args: (out) => ['-e', `process.stdin.resume(); process.stdin.on('end', () => require('fs').writeFileSync(${JSON.stringify(out)}, 'RIFF-speech'));`],
+    stop: { input: '\n' },
+  };
+  const hears = (profile: Agent['profile']) => ({ ...profile, capabilities: { [profile.model]: { audio: true } } });
+
+  it('/voice switches it on and off, and says what is missing', async () => {
+    const settings: Settings = {};
+    const s = start({ repl: { settings, recorder: () => undefined } });
+    await s.ready();
+    await s.say('/voice');
+    await s.tty.waitFor('Speech input is on: hold Space on an empty input line while you talk, and let go to stop.');
+    await s.tty.waitFor('But there is no model that writes down speech');
+    await s.tty.waitFor('But nothing on this system can record from the microphone.');
+    expect(settings.voice).toEqual({ enabled: true, mode: 'hold' });
+    await s.say('/voice odd');
+    await s.tty.waitFor('/voice takes hold, tap or off.');
+    await s.say('/voice');
+    await s.tty.waitFor('Speech input is off.');
+    expect(settings.voice).toEqual({ enabled: false, mode: 'hold' });
+    // Switched on again it takes the mode it had.
+    settings.voice = { enabled: false, mode: 'tap' };
+    await s.say('/voice');
+    await s.tty.waitFor('tap Space on an empty input line to start');
+    await s.say('/config voice.enabled false');
+    await s.tty.waitFor('voice.enabled is false now.');
+    // With it off, Space types a space.
+    await s.tty.type('a b');
+    await s.tty.waitFor((screen) => inputRows(screen).some((row) => row.includes(`${GLYPH.prompt} a b`)));
+    await s.tty.press('ctrl+u');
+    await s.leave();
+  });
+
+  it('tap: Space starts and ends the recording, and what the model of the conversation heard goes into the line', async () => {
+    const settings: Settings = { voice: { enabled: true, mode: 'tap' } };
+    ws.model.script = [{ text: 'hello from my voice' }, { text: 'Answered.' }];
+    const s = start({ repl: { settings, recorder: () => nodeRecorder } });
+    s.agent.setProfile(hears(s.agent.profile));
+    await s.ready();
+    // With a model that hears and a program that records, /voice has nothing to warn about.
+    await s.say('/voice tap');
+    await s.tty.waitFor('Speech input is on: tap Space');
+    expect(await s.tty.screen()).not.toContain('But ');
+    await s.tty.press('space');
+    await s.tty.waitFor('● Recording… Space to stop, Esc throws it away');
+    await s.tty.press('space');
+    await s.tty.waitFor((screen) => inputRows(screen).some((row) => row.includes(`${GLYPH.prompt} hello from my voice`)));
+    expect(JSON.stringify(ws.model.requests[0]!.body.messages)).toContain('input_audio');
+    await s.tty.press('enter');
+    await s.tty.waitFor('Answered.');
+    // Esc throws a recording away.
+    await s.tty.press('space');
+    await s.tty.waitFor('● Recording…');
+    await s.tty.press('escape');
+    await s.tty.waitFor('The recording was thrown away.');
+    expect(ws.model.requests).toHaveLength(2);
+    await s.leave();
+  });
+
+  it('with autoSubmit what was said is sent at once; /config switches the mode', async () => {
+    const settings: Settings = { voice: { enabled: true, mode: 'hold', autoSubmit: true } };
+    ws.model.script = [{ text: 'send this' }, { text: 'Sent.' }];
+    const s = start({ repl: { settings, recorder: () => nodeRecorder } });
+    s.agent.setProfile(hears(s.agent.profile));
+    await s.ready();
+    await s.say('/config voice.mode tap');
+    await s.tty.waitFor('voice.mode is "tap" now.');
+    await s.tty.press('space');
+    await s.tty.waitFor('● Recording…');
+    await s.tty.press('space');
+    await s.tty.waitFor('Sent.');
+    expect(lastSent()).toContain('send this');
+    await s.leave();
+  });
+
+  it('hold: repeats of a held Space start the recording, and letting go ends it', async () => {
+    const settings: Settings = { voice: { enabled: true, mode: 'hold' } };
+    ws.model.script = [{ text: 'held words' }];
+    // A stand-in records, so no microphone is used.
+    const recorded: string[] = [];
+    const record = (spec: RecorderSpec) => {
+      recorded.push(spec.name);
+      return Recording.start(nodeRecorder);
+    };
+    const s = start({ repl: { settings, record, recorder: () => nodeRecorder } });
+    s.agent.setProfile(hears(s.agent.profile));
+    await s.ready();
+    await s.tty.press('space', 'space', 'space');
+    await s.tty.waitFor('● Recording… let go of Space to stop');
+    await s.tty.waitFor((screen) => inputRows(screen).some((row) => row.includes(`${GLYPH.prompt} held words`)));
+    expect(recorded).toHaveLength(1);
+    await s.tty.press('ctrl+u');
+    // Without a model that writes down speech it says so, and nothing is recorded.
+    s.agent.setProfile({ ...s.agent.profile, capabilities: {} });
+    await s.tty.press('space', 'space');
+    await s.tty.waitFor('Speech input needs a model that writes down speech');
+    expect(recorded).toHaveLength(1);
+    await s.leave();
+  });
+
+  it('/voice looks for the program that records when the session names none', async () => {
+    const s = start();
+    await s.ready();
+    await s.say('/voice tap');
+    await s.tty.waitFor('Speech input is on: tap Space');
+    expect((await s.tty.screen()).includes('nothing on this system can record')).toBe(findRecorder() === undefined);
+    await s.say('/config voice.enabled true');
+    await s.tty.waitFor('voice.enabled is true now.');
+    await s.leave();
+  });
+
+  it('outside an interactive session there is none', async () => {
+    const { term, logs } = silentTerminal();
+    const profile = resolveProfile({ profiles: {} }, { baseURL: ws.model.baseURL, model: 'm' }, {});
+    const approver = new Approver(term, { yes: true });
+    const agent = new Agent(profile, { term, approver, cwd: ws.dir, maxSteps: 5, tools: true });
+    await runCommand('/voice', { agent, approver, term, pasteImage: async () => undefined, copy: async () => false }, new AbortController().signal);
+    expect(logs.join('\n')).toContain('Speech input works in an interactive session only.');
+    await runCommand('/config voice.enabled true', { agent, approver, term, pasteImage: async () => undefined, copy: async () => false }, new AbortController().signal);
+    expect(logs.join('\n')).toContain('voice.enabled is true now.');
+    expect(agent.transcriber).toBeUndefined();
+    agent.setProfile(hears(agent.profile));
+    expect(agent.transcriber).toBeDefined();
+  });
+});
+
 describe('promptSuggestionEnabled', () => {
   it('is off by default: no guess is asked for', async () => {
     ws.model.script = [{ text: 'First.' }, { text: 'Second.' }];
@@ -152,7 +316,7 @@ describe('promptSuggestionEnabled', () => {
     await s.tty.waitFor((screen) => inputRows(screen).some((row) => row.includes(`${GLYPH.prompt} Run the tests`)));
     await s.tty.press('enter');
     await s.tty.waitFor('Ran them.');
-    expect(ws.model.lastUserMessage).toContain('Run the tests');
+    expect(lastSent()).toContain('Run the tests');
     // "NONE" is no guess: nothing is offered.
     await until(() => guessRequests().length === 2);
     await s.tty.waitGone(SUGGESTION);

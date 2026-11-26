@@ -1,7 +1,8 @@
-import { generateText, type LanguageModel, type ModelMessage, type ToolSet } from 'ai';
+import { generateText, type ModelMessage, type ToolSet } from 'ai';
 import { clearToolResults, cutIndex, SUMMARY_INSTRUCTIONS, SUMMARY_INTRO, summaryRequest } from '../compact.js';
 import type { ResolvedProfile } from '../config.js';
 import type { HookEvent, HookOutcome } from '../hooks.js';
+import type { ModelChoice, Tier } from '../model-tiers.js';
 import { GLYPH, pc, preview, theme } from '../ui.js';
 import { formatTokens, usageOfStep, type Usage } from '../usage.js';
 import { estimatedSize } from './conversation.js';
@@ -22,9 +23,10 @@ export interface CompactionHost extends ConversationHost {
     hook(event: HookEvent, details: Record<string, unknown>, signal?: AbortSignal): Promise<HookOutcome>;
   };
   readonly opts: Pick<AgentOptions, 'cwd' | 'term' | 'onEvent'>;
-  readonly model: LanguageModel;
+  /** The model for work of a size (see model-tiers.ts). */
+  modelFor(tier: Tier): ModelChoice;
   tools(): ToolSet | undefined;
-  count(usage: Usage): void;
+  count(usage: Usage, profile?: ResolvedProfile): void;
 }
 
 /** Lets the model summarize messages. Throws when that fails or the summary is empty. */
@@ -32,14 +34,15 @@ async function summarize(host: CompactionHost, messages: ModelMessage[], signal:
   // The summary request itself must fit: send it with all but the latest tool results cleared.
   const source = clearToolResults(messages, cutIndex(messages, 3));
   const tools = host.tools();
+  const { model, profile } = host.modelFor('medium');
   const result = await generateText({
-    model: host.model,
+    model,
     instructions: SUMMARY_INSTRUCTIONS,
     messages: [...source, { role: 'user', content: summaryRequest(instructions) }],
     ...declaredOnly(tools),
     abortSignal: signal,
   });
-  host.count(usageOfStep(result.usage));
+  host.count(usageOfStep(result.usage), profile);
   const summary = result.text.trim();
   if (!summary) throw new AgentError('The model returned an empty summary.');
   return summary;

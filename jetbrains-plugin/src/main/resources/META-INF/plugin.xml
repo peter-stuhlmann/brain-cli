@@ -1,0 +1,47 @@
+<idea-plugin>
+    <id>brain-cli.brain</id>
+    <name>brain</name>
+    <vendor>brain-cli</vendor>
+    <description><![CDATA[
+    Connects the terminal agent <code>brain</code> to the IDE: the file and selection in front,
+    the problems the IDE highlights in open files, and proposed changes as a diff to accept or reject.
+    <ul>
+      <li><b>Start brain in Terminal</b> (Ctrl+Alt+Shift+B) opens a terminal tab and starts brain there.</li>
+      <li><b>Insert File Reference</b> types <code>@path#L10-20</code> for the selection into the terminal.</li>
+    </ul>
+    The plugin speaks the protocol of brain's VS Code extension and never writes a file itself.
+    ]]></description>
+
+    <!-- Only the platform and its terminal: the plugin loads in PhpStorm, IntelliJ IDEA, WebStorm and the others. -->
+    <depends>com.intellij.modules.platform</depends>
+    <depends>org.jetbrains.plugins.terminal</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <postStartupActivity implementation="brain.jetbrains.platform.BrainStartup"/>
+        <applicationConfigurable parentId="tools" id="brain.settings" displayName="brain"
+                                 instance="brain.jetbrains.platform.BrainConfigurable"/>
+        <notificationGroup id="brain" displayType="BALLOON"/>
+    </extensions>
+
+    <extensions defaultExtensionNs="org.jetbrains.plugins.terminal">
+        <localTerminalCustomizer implementation="brain.jetbrains.platform.BrainTerminalCustomizer"/>
+    </extensions>
+
+    <actions>
+        <group id="brain.menu" text="brain" popup="true">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+            <action id="brain.start" class="brain.jetbrains.platform.StartBrainAction"
+                    text="Start brain in Terminal"
+                    description="Opens a terminal tab and starts brain in it, connected to this window">
+                <keyboard-shortcut keymap="$default" first-keystroke="control alt shift B"/>
+                <keyboard-shortcut keymap="Mac OS X" first-keystroke="meta alt shift B" replace-all="true"/>
+                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta alt shift B" replace-all="true"/>
+            </action>
+            <action id="brain.insertReference" class="brain.jetbrains.platform.InsertReferenceAction"
+                    text="Insert File Reference"
+                    description="Types @path#L10-20 for the file in front and its selection into the terminal">
+                <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+            </action>
+        </group>
+    </actions>
+</idea-plugin>

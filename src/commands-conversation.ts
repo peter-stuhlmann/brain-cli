@@ -157,7 +157,7 @@ function loop({ context, arg, say }: CommandCall): CommandResult | void {
   const cron = interval === undefined ? undefined : intervalToCron(interval);
   if (!cron) return { send: PROMPTS.loopByItself(prompt) };
   try {
-    const job = scheduler.create({ cron: cron.cron, prompt, recurring: true });
+    const job = scheduler.create({ cron: cron.cron, prompt, recurring: true, fromUser: true });
     if (cron.note) say(pc.dim(cron.note));
     say(`${job.id}: "${truncate(prompt, 50)}" ${describeCron(job.cron)}, while this session is open (for at most seven days). /loop stop ends it.`);
   } catch (err) {

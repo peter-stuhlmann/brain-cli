@@ -1,5 +1,8 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { Approver, callScope, commandPrefix, commandPrefixes, DENIED, DONT_ASK_DENIED, forbiddenBy, isReadOnlyCommand, PLAN_DENIED, type ApprovalRequest, type ApproverOptions } from '../src/approval.js';
+import { Approver, callScope, commandPrefix, commandPrefixes, DENIED, DONT_ASK_DENIED, forbiddenBy, isReadOnlyCommand, PLAN_DENIED, realPath, type ApprovalRequest, type ApproverOptions } from '../src/approval.js';
 import type { Choice } from '../src/ui.js';
 import { ScriptedTerminal } from './support/core-terminal.js';
 
@@ -32,6 +35,19 @@ describe('commands', () => {
     expect(isReadOnlyCommand('git branch')).toBe(true);
     expect(isReadOnlyCommand('git branch -D x')).toBe(false);
     expect(isReadOnlyCommand('ls; rm x')).toBe(false);
+    // PowerShell ends a statement at a carriage return: no control character makes a command simple.
+    for (const hidden of ['git status\rRemove-Item -Recurse x', 'pwd\u000bcalc', 'ls\u0085rm x', 'ls\u2028rm x', 'ls\0rm']) expect(isReadOnlyCommand(hidden)).toBe(false);
+    expect(isReadOnlyCommand('git\tstatus')).toBe(true);
+    // Looking commands that do more: another computer, the environment with its keys, a file written.
+    for (const more of ['test-path \\\\x.example\\s', 'dir //host/share', 'gci env:', 'Get-ChildItem "Env:"', 'ls variable:', 'tree -a -o out.txt', 'file -C x', 'git blame --contents secret.txt a.ts']) {
+      expect(isReadOnlyCommand(more)).toBe(false);
+    }
+    expect(isReadOnlyCommand('tree src')).toBe(true);
+    // Forbidding rules see the program however it is written, and the commands that others run.
+    expect(commandPrefixes('\\rm -rf x; "rm" y; /bin/rm z; C:\\tools\\rm.exe w')).toEqual(['rm', 'rm -rf', 'rm y', 'rm z', 'rm w']);
+    expect(commandPrefixes("xargs -n 1 rm < list; timeout 5 rm a; sudo -n rm b; sh -c 'rm -rf c'")).toEqual(['rm', 'rm <', 'rm a', 'rm b', 'sh', 'sh -c', 'rm -rf']);
+    expect(commandPrefixes('/ x')).toEqual([]);
+    expect(commandPrefixes('git status\rRemove-Item -Recurse x')).toEqual(['git', 'git status', 'remove-item', 'remove-item -recurse']);
   });
 });
 
@@ -107,6 +123,41 @@ describe('Approver settings', () => {
     }, 'yes'];
     await expect(asking.approver.request({ kind: 'edit', subject: 'x' })).rejects.toThrow('terminal gone');
     expect(await asking.approver.request({ kind: 'edit', subject: 'x' })).toBeNull();
+  });
+});
+
+describe('"accept edits" and where it holds', () => {
+  it('changes files of the project without asking, never outside it, in its Git and settings folders, through a link, or in brain\'s own folder', async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'brain-edits-')));
+    try {
+      const project = join(base, 'project');
+      const outside = join(base, 'outside');
+      const settings = join(project, 'brain-settings');
+      for (const dir of [join(project, 'src'), outside, settings]) mkdirSync(dir, { recursive: true });
+      symlinkSync(outside, join(project, 'out'), 'junction');
+      const { approver } = make({}, false);
+      approver.mode = 'edits';
+      // Until a limit is set, the mode holds everywhere, also for a change without a path.
+      expect(await approver.request({ kind: 'edit' })).toBeNull();
+      approver.limitEdits(() => [project], [settings]);
+      expect(await approver.request({ kind: 'edit', subject: join(project, 'src', 'new', 'a.ts') })).toBeNull();
+      for (const subject of [join(outside, 'x'), join(project, '.git', 'config'), join(project, 'src', '.Claude', 'settings.json'), join(settings, 'config.json'), join(project, 'out', 'x')]) {
+        expect(await approver.request({ kind: 'edit', subject })).toBe(DENIED);
+      }
+      expect(await approver.request({ kind: 'edit' })).toBe(DENIED);
+      // A sub-agent in "acceptEdits" is held to the same places.
+      approver.mode = 'ask';
+      expect(await approver.request({ kind: 'edit', subject: join(project, 'src', 'b.ts'), mode: 'acceptEdits' })).toBeNull();
+      expect(await approver.request({ kind: 'edit', subject: join(outside, 'y'), mode: 'acceptEdits' })).toBe(DENIED);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('finds where a path really is, also on a disk that is not there', () => {
+    expect(realPath(join(tmpdir(), 'brain-not-there', 'x'))).toBe(join(realpathSync.native(tmpdir()), 'brain-not-there', 'x'));
+    const missing = resolve('/nowhere/at/all');
+    expect(realPath(missing, () => { throw new Error('no such disk'); })).toBe(missing);
   });
 });
 

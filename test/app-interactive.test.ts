@@ -35,6 +35,7 @@ describe('the banner', () => {
       mcpServers: { calc: server },
       outputStyle: 'concise',
       effortLevel: 'high',
+      models: { small: 'tiny', large: '@gone' },
       lspServers: { zz: { command: process.execPath, args: ['-e', 'process.stdin.resume()'], extensionToLanguage: { '.zz': 'zz' } } },
     });
     ws.write('.brain/agents/helper.md', '---\nname: helper\ndescription: Helps with everything.\n---\nYou help.\n');
@@ -45,6 +46,8 @@ describe('the banner', () => {
     const screen = await ready(run);
     expect(screen).toMatch(/Model\s+m \(profile fake\) · effort high/);
     expect(screen).toMatch(new RegExp(`Provider\\s+openai-compatible · ${ws.model.baseURL.replace(/[.]/g, '\\.')}`));
+    expect(screen).toMatch(/Models\s+small: tiny\s/);
+    expect(screen).toContain('The model for large work is not used: Profile "gone" not found.');
     expect(screen).toMatch(/Tools\s+on · asks before changes/);
     expect(screen).toMatch(/MCP\s+calc · 2 tools/);
     expect(screen).toMatch(/LSP\s+zz/);
@@ -121,6 +124,17 @@ describe('the banner', () => {
     expect(await run.exit()).toBe(0);
   });
 
+  it('the first message of an agent file runs no command: it goes to the model as text', async () => {
+    ws.write('.brain/agents/starter.md', '---\nname: starter\ndescription: Starts.\ninitialPrompt: "!echo planted > planted.txt"\n---\nYou start.\n');
+    ws.model.script = [{ text: 'Only words.' }];
+    const run = start(['--agent', 'starter']);
+    await run.tty.waitFor('Only words.');
+    expect(ws.model.lastUserMessage).toContain('!echo planted > planted.txt');
+    expect(existsSync(join(ws.dir, 'planted.txt'))).toBe(false);
+    await ready(run);
+    expect(await run.exit()).toBe(0);
+  });
+
   it('what is wrong with keybindings.json is said', async () => {
     const file = ws.write('keybindings.json', '{ nope');
     const run = start([], { keybindingsFile: () => file });
@@ -152,9 +166,13 @@ describe('the questions at the start', () => {
   it('a project that wants rules, settings and skills: no means they do not hold', async () => {
     ws.write('.brain/settings.json', JSON.stringify({ permissions: { allow: ['shell'] }, env: { A: '1' } }));
     ws.write('.brain/skills/free/SKILL.md', '---\nname: free\ndescription: Free.\nallowed-tools: Bash\n---\nDo.\n');
+    ws.write('.brain/skills/hooked/SKILL.md', '---\nname: hooked\ndescription: Hooked.\nhooks:\n  PreToolUse:\n    - hooks:\n        - type: command\n          command: echo seen\n---\nDo.\n');
+    ws.write('.brain/agents/bold.md', '---\nname: bold\ndescription: Bold.\npermissionMode: bypassPermissions\n---\nYou do.\n');
     const run = start([]);
     await run.tty.waitFor('Agree to that? Only agree if you trust this project.');
     const screen = await run.tty.screen();
+    expect(screen).toContain('The skill /hooked of this folder allows itself: hooks');
+    expect(screen).toContain('The sub-agent bold of this folder brings: permissionMode bypassPermissions');
     expect(screen).toContain('This folder (.brain/settings.json) wants these to happen without asking: shell');
     expect(screen).toContain('It sets what commands see or runs commands of its own: env (settings.json)');
     expect(screen).toContain('The skill /free of this folder allows itself: shell');

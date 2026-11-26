@@ -8,11 +8,11 @@ import { decodeEntities, fetchPage, hostOf, htmlToText, parseDuckDuckGo, parseUr
 let server: Server;
 let base = '';
 /** What the server answers, by path. */
-const pages = new Map<string, { type?: string; body: string | Buffer; status?: number }>();
+const pages = new Map<string, { type?: string; body: string | Buffer; status?: number; location?: string }>();
 beforeAll(async () => {
   server = createServer((req, res) => {
     const page = pages.get(req.url ?? '') ?? { body: 'missing', status: 404, type: 'text/plain' };
-    res.writeHead(page.status ?? 200, page.type ? { 'content-type': page.type } : {});
+    res.writeHead(page.status ?? 200, { ...(page.type ? { 'content-type': page.type } : {}), ...(page.location ? { location: page.location } : {}) });
     res.end(page.body);
   });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
@@ -76,6 +76,36 @@ describe('fetchPage', () => {
     const page = await fetchPage(`${base}/huge`);
     expect(page.text.length).toBeGreaterThanOrEqual(5_000_000);
     expect(page.text.length).toBeLessThan(6_000_000);
+  });
+
+  it('follows redirects on the same host only: one to another host is named, not fetched', async () => {
+    pages.set('/hop1', { status: 302, body: '', location: '/hop2' });
+    pages.set('/hop2', { status: 301, body: '', location: `${base}/arrived` });
+    pages.set('/arrived', { type: 'text/plain', body: 'here' });
+    expect(await fetchPage(`${base}/hop1`)).toEqual({ url: `${base}/arrived`, status: 200, contentType: 'text/plain', text: 'here' });
+    pages.set('/unchanged', { status: 304, body: '' });
+    expect((await fetchPage(`${base}/unchanged`)).status).toBe(304);
+
+    const elsewhere = base.replace('127.0.0.1', 'localhost');
+    pages.set('/away', { status: 302, body: '', location: `${elsewhere}/inside` });
+    expect(await fetchPage(`${base}/away`)).toEqual({ url: `${base}/away`, status: 302, contentType: '', text: '', redirect: `${elsewhere}/inside` });
+
+    pages.set('/ftp', { status: 302, body: '', location: 'ftp://example.com/file' });
+    await expect(fetchPage(`${base}/ftp`)).rejects.toThrow(new WebError(`${base}/ftp redirects to "ftp://example.com/file", which cannot be fetched.`));
+    pages.set('/broken', { status: 302, body: '', location: 'http://' });
+    await expect(fetchPage(`${base}/broken`)).rejects.toThrow('which cannot be fetched');
+    pages.set('/loop', { status: 302, body: '', location: '/loop' });
+    await expect(fetchPage(`${base}/loop`)).rejects.toThrow(new WebError(`${base}/loop redirects more than 10 times.`));
+  });
+
+  it('counts "www." as the same host when it follows a redirect', async () => {
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', async (url: URL) => {
+      asked.push(url.href);
+      return url.host === 'example.com' ? new Response(null, { status: 301, headers: { location: 'https://www.example.com/a' } }) : new Response('ok', { headers: { 'content-type': 'text/plain' } });
+    });
+    expect((await fetchPage('https://example.com/a')).text).toBe('ok');
+    expect(asked).toEqual(['https://example.com/a', 'https://www.example.com/a']);
   });
 
   it('reads a response without a body as empty', async () => {

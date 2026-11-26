@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import type { ClaudeFolders } from './claude-files.js';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { expandBraces, globMatches } from './glob.js';
@@ -43,6 +44,8 @@ export interface InstructionOptions {
   maxChars?: number;
   /** The system whose paths these are: on Windows case makes no difference, and a path with two backslashes in front names another computer. Default: this one. */
   platform?: NodeJS.Platform;
+  /** Claude Code's folders that are read as well: the rules in `.claude/rules/` of the project, and the user's CLAUDE.md and rules. */
+  claude?: ClaudeFolders;
 }
 
 export interface Instructions {
@@ -85,14 +88,18 @@ export function loadInstructions(cwd: string, options: InstructionOptions): Inst
     if (read) (read.paths ? found.conditional : found.always).push(read);
   };
   if (options.managedDir) add(firstFile(resolve(options.managedDir), MANAGED_FILES), 'managed');
+  const claudeUser = options.claude?.user;
+  if (claudeUser) add(firstFile(resolve(claudeUser), ['CLAUDE.md']), 'user');
   add(firstFile(userDir, ['AGENTS.md']), 'user');
+  if (claudeUser) for (const file of ruleFiles(join(resolve(claudeUser), 'rules'), reading.identity)) add(file, 'rule');
   for (const file of ruleFiles(join(userDir, 'rules'), reading.identity)) add(file, 'rule');
   for (const folder of folders) {
     add(firstFile(folder, MAIN_FILES), 'project');
     add(firstFile(folder, LOCAL_FILES), 'local');
   }
+  const ruleFolders = options.claude?.project ? ['.claude', '.brain'] : ['.brain'];
   for (const folder of folders) {
-    for (const file of ruleFiles(join(folder, '.brain', 'rules'), reading.identity)) add(file, 'rule');
+    for (const kind of ruleFolders) for (const file of ruleFiles(join(folder, kind, 'rules'), reading.identity)) add(file, 'rule');
   }
   return found;
 }
@@ -143,6 +150,8 @@ export function matchesPaths(patterns: string[], file: string, base: string, pla
 interface Reading {
   /** Files in these folders are imported without asking: the project root and the user's folder, as real paths. */
   open: string[];
+  /** The user's folder, as a real path: from it only instructions are imported without asking (see `isInstructionText`). */
+  userDir: string;
   allowImport: InstructionOptions['allowImport'];
   maxFileBytes: number;
   maxChars: number;
@@ -167,8 +176,10 @@ interface Assembly {
 function startReading(folders: string[], options: InstructionOptions, skipped: Instructions['skipped']): Reading {
   const platform = options.platform ?? process.platform;
   const fold = caseFolder(platform);
+  const userDir = realPath(resolve(options.userDir));
   return {
-    open: [...folders.slice(0, 1), resolve(options.userDir)].map(realPath),
+    open: [...folders.slice(0, 1).map(realPath), userDir],
+    userDir,
     allowImport: options.allowImport,
     maxFileBytes: options.maxFileBytes ?? MAX_FILE_BYTES,
     maxChars: options.maxChars ?? MAX_CHARS,
@@ -259,11 +270,11 @@ function markdownBelow(dir: string, prefix: string, entered: Set<string>, identi
   });
 }
 
-/** The folder the patterns of a rule are relative to: the one that holds its `.brain/rules`, or the working folder for a rule of the user. */
+/** The folder the patterns of a rule are relative to: the one that holds its `.brain/rules` (or `.claude/rules`), or the working folder for a rule of the user. */
 function ruleBase(file: string, folders: string[], userDir: string): string {
   const cwd = folders[folders.length - 1]!;
   if (pathFrom(join(userDir, 'rules'), file) !== undefined) return cwd;
-  return folders.find((folder) => pathFrom(join(folder, '.brain', 'rules'), file) !== undefined) ?? cwd;
+  return folders.find((folder) => ['.brain', '.claude'].some((kind) => pathFrom(join(folder, kind, 'rules'), file) !== undefined)) ?? cwd;
 }
 
 /** Reads one listed file. Undefined when there is nothing to give to the model: it is too large, binary, unreadable or empty. */
@@ -489,6 +500,15 @@ function withImports(text: string, file: string, chain: string[], assembly: Asse
 }
 
 /**
+ * Whether a file of the user's folder (its path there) holds instructions, so that it may be
+ * imported without asking: text and Markdown, but not what brain keeps there of conversations and
+ * of what happened. The config, the sign-ins and the keys of plugins are never among them.
+ */
+function isInstructionText(path: string): boolean {
+  return /\.(md|markdown|txt)$/i.test(path) && !/^(sessions|checkpoints|audit)([\\/]|$)/i.test(path);
+}
+
+/**
  * Reads the file that `@raw` imports. Gives its text and how many characters of `raw` are its path.
  * Undefined when the text stays as it is: it names no file, goes too deep or in a circle, or the file is left out.
  */
@@ -496,7 +516,11 @@ function importFile(raw: string, importedBy: string, chain: string[], assembly: 
   const { reading } = assembly;
   if (raw.startsWith('"') || chain.length > MAX_IMPORT_DEPTH || assembly.length > reading.maxChars) return undefined;
   /** `real` is where the file really is, as far as that may be looked up. */
-  const mayImport = (file: string, real: string) => reading.open.some((dir) => pathFrom(dir, real) !== undefined) || Boolean(reading.allowImport?.(file, importedBy));
+  const mayImport = (file: string, real: string) =>
+    reading.open.some((dir) => {
+      const path = pathFrom(dir, real);
+      return path !== undefined && (dir !== reading.userDir || isInstructionText(path));
+    }) || Boolean(reading.allowImport?.(file, importedBy));
   // On Windows a path with two backslashes (or slashes) in front names another computer. Even asking whether
   // the file exists calls that computer and tells it who is asking, so that needs permission first.
   const written = importPath(raw, importedBy);

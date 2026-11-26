@@ -104,6 +104,8 @@ export interface Page {
   status: number;
   contentType: string;
   text: string;
+  /** Where the page sends the reader on another host; it is not fetched then. */
+  redirect?: string;
 }
 
 /** Reads a response body as text, up to `MAX_BYTES`. */
@@ -146,16 +148,48 @@ export function hostOf(url: string): string {
 /** The signal of a request: it ends after `ms`, or earlier when the turn is stopped. */
 const withTimeout = (ms: number, signal: AbortSignal | undefined) => (signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms));
 
-/** Fetches a URL and returns its content as text; HTML is converted. */
+/** How many redirects on the same host are followed. */
+const MAX_REDIRECTS = 10;
+
+/** A host as approvals see it for redirects: "www.example.org" is the same place as "example.org". */
+const sameHost = (one: URL, other: URL) => one.host.toLowerCase().replace(/^www\./, '') === other.host.toLowerCase().replace(/^www\./, '');
+
+/** Where a redirect leads, relative to the page that sent it; undefined for what is no http(s) URL. */
+function redirectTarget(location: string, from: URL): URL | undefined {
+  try {
+    const next = new URL(location, from);
+    return /^https?:$/.test(next.protocol) ? next : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Fetches a URL and returns its content as text; HTML is converted. Redirects are followed on the
+ * host that was asked for only: the approval was for that host. A redirect to another one ends with
+ * `redirect`, and the page there is fetched only when asked for again, so that it is approved too.
+ */
 export async function fetchPage(url: string, signal?: AbortSignal): Promise<Page> {
   const target = parseUrl(url);
   if (!/^https?:$/.test(target.protocol)) throw new WebError('Only http and https URLs can be fetched.');
 
-  const response = await fetch(target, {
-    headers: { 'user-agent': USER_AGENT, accept: 'text/html,application/json,text/plain,*/*;q=0.8', 'accept-language': 'en,de;q=0.8' },
-    redirect: 'follow',
-    signal: withTimeout(30_000, signal),
-  });
+  let current = target;
+  let response: Response;
+  for (let hops = 0; ; hops++) {
+    response = await fetch(current, {
+      headers: { 'user-agent': USER_AGENT, accept: 'text/html,application/json,text/plain,*/*;q=0.8', 'accept-language': 'en,de;q=0.8' },
+      redirect: 'manual',
+      signal: withTimeout(30_000, signal),
+    });
+    const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
+    if (location === null) break;
+    await response.body?.cancel();
+    const next = redirectTarget(location, current);
+    if (!next) throw new WebError(`${current.href} redirects to "${location}", which cannot be fetched.`);
+    if (!sameHost(next, target)) return { url: current.href, status: response.status, contentType: '', text: '', redirect: next.href };
+    if (hops === MAX_REDIRECTS) throw new WebError(`${target.href} redirects more than ${MAX_REDIRECTS} times.`);
+    current = next;
+  }
   const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
   if (/^(image|audio|video|font)\/|application\/(pdf|zip|octet-stream)/.test(contentType)) {
     await response.body?.cancel();
@@ -163,7 +197,7 @@ export async function fetchPage(url: string, signal?: AbortSignal): Promise<Page
   }
   const body = await readLimited(response);
   const isHtml = contentType.includes('html') || (!contentType && /^\s*<(!doctype|html)/i.test(body));
-  return { url: response.url || target.href, status: response.status, contentType, text: isHtml ? htmlToText(body) : body.trim() };
+  return { url: current.href, status: response.status, contentType, text: isHtml ? htmlToText(body) : body.trim() };
 }
 
 /** Parses the result page of html.duckduckgo.com. */

@@ -21,6 +21,41 @@ export function charWidth(codePoint: number): number {
   return 1;
 }
 
+/** Control characters but line feed and tab, and the marks that turn the direction of text around. */
+const UNSHOWABLE = /\r\n|[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202A-\u202E\u2066-\u2069]/g;
+
+/**
+ * Text from outside brain (the model, a tool, a file, a server) as it may reach the terminal: its
+ * control characters are shown, not obeyed. An escape sequence could otherwise write the clipboard,
+ * change the title, move the cursor or wipe a line, and so make a command that is about to be
+ * approved look like another. ESC becomes "^[", a carriage return "^M" (but "\r\n" a line break),
+ * and a mark that reverses the direction of text its code, such as "<U+202E>".
+ */
+export function showable(text: string): string {
+  return text.replace(UNSHOWABLE, (ch) => {
+    if (ch === '\r\n') return '\n';
+    const code = ch.charCodeAt(0);
+    if (code < 0x20) return `^${String.fromCharCode(code + 64)}`;
+    if (code === 0x7f) return '^?';
+    return `<U+${code.toString(16).toUpperCase().padStart(4, '0')}>`;
+  });
+}
+
+/** A colour or style of brain's own (SGR): the one escape sequence a line that is printed may hold. */
+const STYLE = /(\x1b\[[0-9;:]*m)/;
+
+/**
+ * A line that is printed, which may hold brain's colours around text from outside: the colours
+ * stay, everything else is `showable`. The last net under what reaches the screen line by line,
+ * for text whose source did not make it showable already (a message of a server, a hook's output).
+ */
+export function printable(text: string): string {
+  return text
+    .split(STYLE)
+    .map((part, i) => (i % 2 ? part : showable(part)))
+    .join('');
+}
+
 /** Visible width of a string, ignoring escape codes. */
 export function width(text: string): number {
   let total = 0;

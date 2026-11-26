@@ -24,6 +24,10 @@ const TOOL_NAMES: Record<string, string[]> = {
   task: ['task'],
   agent: ['task'],
   taskstop: ['task_stop'],
+  taskcreate: ['task_create'],
+  taskupdate: ['task_update'],
+  taskget: ['task_get'],
+  tasklist: ['task_list'],
   taskoutput: ['task_output', 'shell_output'],
   toolsearch: ['tool_search'],
   todowrite: ['todo_write'],
@@ -63,8 +67,12 @@ export function toolNames(names: string[] | undefined): string[] | undefined {
 /**
  * The permission rule of brain for what a skill lists under "allowed-tools". Rules of brain
  * ("edit", "shell:git status") pass through; undefined for what needs no rule or cannot be said.
+ *
+ * What brain cannot say as narrowly as Claude Code (a rule for some paths, "Edit(src/**)") counts
+ * the careful way: a rule that allows is left out, as it would allow more than was meant; one that
+ * forbids or asks (`limit`) holds for the whole kind, as it would otherwise forbid nothing.
  */
-export function permissionRule(entry: string): string | undefined {
+export function permissionRule(entry: string, limit = false): string | undefined {
   const text = entry.trim();
   if (!text) return undefined;
   const call = /^([A-Za-z_]+)\((.*)\)$/.exec(text);
@@ -75,12 +83,17 @@ export function permissionRule(entry: string): string | undefined {
   // A rule of brain is written in small letters; "Read" with a capital is Claude Code's tool, which needs no rule here.
   if (/^(edit|web|shell|mcp|read)(:.+)?$/.test(text)) return text.toLowerCase();
   if (name === 'bash' || name === 'powershell') return detail ? `shell:${detail.toLowerCase()}` : 'shell';
-  if (name === 'edit' || name === 'write' || name === 'multiedit' || name === 'notebookedit') return 'edit';
-  if (name === 'webfetch') return /^domain:/i.test(detail) ? `web:${detail.slice('domain:'.length).trim().toLowerCase()}` : 'web';
+  if (name === 'edit' || name === 'write' || name === 'multiedit' || name === 'notebookedit') return detail && !limit ? undefined : 'edit';
+  if (name === 'webfetch') {
+    if (/^domain:/i.test(detail)) return `web:${detail.slice('domain:'.length).trim().toLowerCase()}`;
+    return detail && !limit ? undefined : 'web';
+  }
   if (name === 'websearch') return 'web';
   const mcp = /^mcp__([^_]+(?:_[^_]+)*?)(?:__(.+))?$/.exec(text);
   if (mcp) return mcp[2] ? `mcp:${mcp[1]!.toLowerCase()}/${mcp[2].toLowerCase()}` : `mcp:${mcp[1]!.toLowerCase()}`;
-  return undefined; // reading and searching inside the project need no rule
+  // Reading and searching inside the project need no rule. Forbidding some of it forbids reading outside the project.
+  if (limit && detail && ['read', 'grep', 'glob', 'ls'].includes(name)) return 'read';
+  return undefined;
 }
 
 /** A pattern for the names of brain's tools from one written for Claude Code's, e.g. "Edit|Write" in a hook. */

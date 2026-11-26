@@ -6,7 +6,7 @@ import { MarkdownStream } from './markdown.js';
 import { Transcript } from './pager.js';
 import { Spinner, SPINNER_INTERVAL_MS } from './spinner.js';
 import { columnsOf, resolveIO, rowsOf, type ResolvedIO, type ScreenStream, type TerminalIO } from './terminal-io.js';
-import { truncate, width, wrapPlain } from './text.js';
+import { printable, showable, truncate, width, wrapPlain } from './text.js';
 import { backgroundOf, COLOR, colorOf, contrastOf, GLYPH, pc, theme } from './theme.js';
 
 /**
@@ -179,12 +179,16 @@ export abstract class TerminalScreen {
     this.dirty = true;
   }
 
-  /** Breaks raw text so that no row reaches the last column; the terminal then never wraps on its own. */
+  /**
+   * Breaks raw text from the model so that no row reaches the last column; the terminal then never
+   * wraps on its own. Its control characters are shown, not obeyed; a carriage return is dropped,
+   * as a "\r\n" may arrive cut in two.
+   */
   private wrapRaw(text: string): string {
     const max = Math.max(20, columnsOf(this.screen) - 1);
     let col = this.outCol;
     let out = '';
-    for (const ch of text.replace(/\r/g, '')) {
+    for (const ch of showable(text.replace(/\r/g, ''))) {
       if (ch === '\n') {
         out += ch;
         col = 0;
@@ -265,7 +269,7 @@ export abstract class TerminalScreen {
     this.batch(() => {
       this.stopSpinner();
       this.endLine();
-      this.put(this.screen, `${text}\n`);
+      this.put(this.screen, `${printable(text)}\n`);
       this.dirty = text !== '';
     });
   }

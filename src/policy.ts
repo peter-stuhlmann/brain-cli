@@ -192,9 +192,10 @@ export function loadPolicy(file: string = policyPath(), platform: NodeJS.Platfor
 }
 
 /** Rules as brain writes them; what is written the way Claude Code writes rules is translated. */
-export function rules(list: unknown): string[] {
+/** `limit`: the rules forbid or ask (see `permissionRule`). */
+export function rules(list: unknown, limit = false): string[] {
   if (!Array.isArray(list)) return [];
-  return list.map((entry) => (typeof entry === 'string' ? permissionRule(entry) : undefined)).filter((rule): rule is string => Boolean(rule));
+  return list.map((entry) => (typeof entry === 'string' ? permissionRule(entry, limit) : undefined)).filter((rule): rule is string => Boolean(rule));
 }
 
 export interface Permissions {
@@ -215,8 +216,8 @@ export function effectivePermissions(policy: Policy | undefined, own: { allow?: 
   return {
     allow: [...rules(managed.allow), ...(onlyManaged ? [] : (own.allow ?? []))],
     // What the user forbids or wants to be asked about only narrows things down, so it always counts.
-    ask: [...rules(managed.ask), ...(own.ask ?? [])],
-    deny: [...rules(managed.deny), ...(own.deny ?? [])],
+    ask: [...rules(managed.ask, true), ...(own.ask ?? [])],
+    deny: [...rules(managed.deny, true), ...(own.deny ?? [])],
     noYes: managed.disableBypassPermissionsMode === 'disable',
   };
 }

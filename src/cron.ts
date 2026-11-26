@@ -31,6 +31,8 @@ export interface Job {
   next: number;
   /** Kept in the file, so that it is there again in the next session. */
   durable: boolean;
+  /** The user made it (/loop), so it runs as if typed. Jobs of the model only go to the model. */
+  fromUser?: boolean;
 }
 
 interface SchedulerOptions {
@@ -92,7 +94,7 @@ export class Scheduler {
    * never matches, too many jobs, or a durable job that cannot be written to the file.
    * Ids are short ("job1", "job2", …) and never used twice within a Scheduler.
    */
-  create(input: { cron: string; prompt: string; recurring?: boolean; durable?: boolean }): Job {
+  create(input: { cron: string; prompt: string; recurring?: boolean; durable?: boolean; fromUser?: boolean }): Job {
     const cron = input.cron.trim().split(/\s+/).join(' ');
     const spec = parseCron(cron);
     const prompt = input.prompt.trim();
@@ -109,7 +111,16 @@ export class Scheduler {
     if (!next) {
       throw new CronError(`The schedule "${cron}" never comes: no day in the next five years fits it. A day such as the 31st of February does not exist; use one that does, for example "0 9 28 2 *".`);
     }
-    const job: Job = { id: `job${++this.lastNumber}`, cron, prompt, recurring: input.recurring ?? true, created, next: next.getTime(), durable: file !== undefined };
+    const job: Job = {
+      id: `job${++this.lastNumber}`,
+      cron,
+      prompt,
+      recurring: input.recurring ?? true,
+      created,
+      next: next.getTime(),
+      durable: file !== undefined,
+      ...(input.fromUser ? { fromUser: true } : {}),
+    };
     this.jobs.push(job);
     if (file) this.keep(job, file);
     return { ...job };

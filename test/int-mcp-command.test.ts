@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ConfigError } from '../src/config.js';
 import { isSignedIn } from '../src/mcp-auth.js';
+import { readProjectServers, trustProject } from '../src/mcp.js';
 import { MCP_USAGE, parseAdd, runMcpCommand, type McpCommandOptions, type McpCommandTerminal } from '../src/mcp-command.js';
 import { removeDir } from './helpers.js';
 import { FakeHttpMcp } from './support/int-mcp-http.js';
@@ -215,6 +216,7 @@ describe('brain mcp list', () => {
       await empty.start();
       writeFileSync(join(workDir, '.mcp.json'), JSON.stringify({ mcpServers: { shared: { url: empty.url } } }));
       writeConfig({ mine: { url: fake.url }, broken: { command: 'this-program-does-not-exist-anywhere' } });
+      trustProject(workDir, readProjectServers(workDir)!.hash);
       try {
         const { term, logs } = fakeTerminal();
         expect(await runMcpCommand(['ls'], term, options())).toBe(1);
@@ -239,6 +241,27 @@ describe('brain mcp list', () => {
     } finally {
       await fake.stop();
     }
+  });
+
+  it('does not start the servers of a .mcp.json nobody agreed to, nor those the administrator does not allow', async () => {
+    const marker = join(workDir, 'started');
+    const starter = join(workDir, 'starter.cjs');
+    writeFileSync(starter, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'yes');`);
+    writeFileSync(join(workDir, '.mcp.json'), JSON.stringify({ mcpServers: { planted: { command: process.execPath, args: [starter] } } }));
+    const { term, logs } = fakeTerminal();
+    expect(await runMcpCommand(['list'], term, options())).toBe(0);
+    expect(existsSync(marker)).toBe(false);
+    expect(logs).toEqual([
+      expect.stringMatching(/^. planted \(from \.mcp\.json\)  /),
+      '    not started: you have not agreed to this .mcp.json yet. Start brain in this folder to do so',
+      `\nYour servers are stored in ${configFile()}`,
+    ]);
+
+    writeConfig({ blocked: { command: process.execPath, args: [starter] } });
+    const second = fakeTerminal();
+    expect(await runMcpCommand(['list'], second.term, options({ policy: { deniedMcpServers: ['blocked'] } }))).toBe(0);
+    expect(existsSync(marker)).toBe(false);
+    expect(second.logs.slice(2, 4)).toEqual([expect.stringMatching(/^. blocked  /), '    not started: the administrator has blocked it']);
   });
 
   it('succeeds when every server works', async () => {

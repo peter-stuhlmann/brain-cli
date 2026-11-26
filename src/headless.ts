@@ -82,6 +82,8 @@ export interface ResultInfo {
   started: number;
   turns: number;
   usage: Usage;
+  /** What the run cost in US dollars, as far as the prices of the models are known. */
+  cost: number;
   structured?: unknown;
   errors?: string[];
 }
@@ -157,8 +159,8 @@ export class HeadlessOutput {
       num_turns: info.turns,
       result: info.result,
       session_id: info.sessionId,
-      // brain does not know the prices of the providers it talks to.
-      total_cost_usd: 0,
+      // As far as brain knows the prices: 0 for models whose price it does not know (see prices.ts).
+      total_cost_usd: info.cost,
       usage: { input_tokens: info.usage.input, output_tokens: info.usage.output, cache_read_input_tokens: info.usage.cached, cache_creation_input_tokens: info.usage.cacheWrite },
       permission_denials: this.denials,
       ...(info.structured !== undefined ? { structured_output: info.structured } : {}),

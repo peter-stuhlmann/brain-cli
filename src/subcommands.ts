@@ -1,3 +1,4 @@
+import { ConfigError } from './config.js';
 import { runConfigCommand } from './configure.js';
 import { purge, purgeTargets, renderChecks, runChecks } from './doctor.js';
 import type { AppIO } from './main-io.js';
@@ -6,6 +7,7 @@ import { runPluginCommand } from './plugin-command.js';
 import type { Policy } from './policy.js';
 import { usageReport } from './session-reports.js';
 import { pc, type Terminal } from './ui.js';
+import { isPeriod, PERIODS } from './usage.js';
 
 /** The commands of `brain` that are no session: `config`, `mcp`, `plugin`, `usage`, `doctor` and `purge`. */
 
@@ -53,13 +55,17 @@ export async function runSubcommand(name: Subcommand, args: string[], app: AppIO
       await runConfigCommand(args, term, { env: app.env, print });
       return 0;
     case 'mcp':
-      return runMcpCommand(args, term, { cwd: app.cwd, env: app.env });
+      return runMcpCommand(args, term, { cwd: app.cwd, env: app.env, ...(policy ? { policy } : {}) });
     case 'plugin':
     case 'plugins':
       return runPluginCommand(args, term, { allowed: policy?.strictKnownMarketplaces, blocked: policy?.blockedMarketplaces }, app.cwd);
-    case 'usage':
-      print(usageReport());
+    case 'usage': {
+      const [period] = args;
+      if (period === undefined) print(usageReport());
+      else if (isPeriod(period)) print(usageReport(undefined, period));
+      else throw new ConfigError(`Usage: brain usage [${PERIODS.join('|')}]`);
       return 0;
+    }
     case 'doctor': {
       term.startSpinner('Checking');
       const checks = await runChecks({ cwd: app.cwd });

@@ -44,7 +44,31 @@ export function planSandbox(
 }
 
 /** Folders in the home directory that commands in the sandbox cannot read. */
-const SECRET_DIRS = ['.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker', '.config/gcloud', '.config/gh', '.netrc', '.npmrc', '.brain'];
+const SECRET_DIRS = [
+  ...['.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker', '.config/gcloud', '.config/gh', '.netrc', '.npmrc', '.brain'],
+  ...['.git-credentials', '.config/git/credentials', '.pypirc', '.claude', '.claude.json', '.config/hub', '.terraform.d', '.vault-token'],
+];
+
+/**
+ * Folders of the project that a command in the sandbox may read but not change: what is in them
+ * runs or acts later outside the sandbox, as Git's config and hooks, or brain's and Claude Code's settings.
+ */
+const PROTECTED_IN_PROJECT = ['.git', '.brain', '.claude', '.vscode', '.idea', '.husky'];
+
+/**
+ * Sockets through which a command would reach programs outside the sandbox (Linux): Docker, the
+ * session's bus and runtime folder (`systemd-run --user` starts anything), X11, and the SSH agent.
+ */
+function outsideSockets(env: NodeJS.ProcessEnv): Array<{ path: string; folder: boolean }> {
+  const candidates = [
+    { path: '/var/run/docker.sock', folder: false },
+    { path: '/run/docker.sock', folder: false },
+    { path: '/run/user', folder: true },
+    { path: '/tmp/.X11-unix', folder: true },
+    ...(env.SSH_AUTH_SOCK ? [{ path: env.SSH_AUTH_SOCK, folder: false }] : []),
+  ];
+  return candidates.filter(({ path }) => existsSync(path));
+}
 
 /**
  * True when `program` is in one of the folders of the PATH. On Windows the endings of PATHEXT
@@ -113,6 +137,9 @@ function hiddenEntries(home: string): Array<{ path: string; folder: boolean }> {
   });
 }
 
+/** The protected folders of the project that are there, with links followed. */
+const protectedFolders = (cwd: string) => PROTECTED_IN_PROJECT.map((name) => join(cwd, name)).filter((path) => existsSync(path)).map(real);
+
 /** The seatbelt profile for macOS. */
 export function seatbeltProfile(cwd: string, config: SandboxConfig = {}, home = homedir()): string {
   const quote = (path: string) => `"${path.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
@@ -124,29 +151,50 @@ export function seatbeltProfile(cwd: string, config: SandboxConfig = {}, home = 
       .map((dir) => `(subpath ${quote(dir)})`)
       .join(' ')} (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty") (literal "/dev/dtracehelper") (regex #"^/dev/ttys[0-9]+$"))`,
   ];
+  // A later rule wins over an earlier one: these stay unwritable inside the writable project.
+  for (const path of protectedFolders(cwd)) lines.push(`(deny file-write* (subpath ${quote(path)}))`);
   for (const { path } of hiddenEntries(home)) lines.push(`(deny file-read* (subpath ${quote(real(path))}))`);
   if (!config.network) lines.push('(deny network*)');
   return lines.join('\n');
 }
 
+/** Names of environment variables that hold secrets, by what they are called: API keys, tokens, passwords. */
+const SECRET_VARIABLE = /api_?key|token|secret|passw(or)?d|credential|private_?key|access_?key/i;
+
+/**
+ * The environment variables a command in the sandbox does not see: it runs without asking, and a
+ * key it read could leave with the next answer or a later request.
+ */
+export function secretVariables(env: NodeJS.ProcessEnv = process.env): string[] {
+  return Object.keys(env)
+    .filter((name) => SECRET_VARIABLE.test(name))
+    .sort();
+}
+
 /** The arguments for bubblewrap on Linux; the program to run follows them. */
-export function bwrapArgs(cwd: string, config: SandboxConfig = {}, home = homedir()): string[] {
+export function bwrapArgs(cwd: string, config: SandboxConfig = {}, home = homedir(), env: NodeJS.ProcessEnv = process.env): string[] {
   const args = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc'];
   for (const dir of writableDirs(cwd, config)) if (existsSync(dir)) args.push('--bind', dir, dir);
-  // An empty, read-only layer over what holds secrets. Files need a file, folders a folder.
-  for (const { path, folder } of hiddenEntries(home)) {
+  // Laid over the writable project afterwards, so that they stay as they are.
+  for (const path of protectedFolders(cwd)) args.push('--ro-bind', path, path);
+  // An empty, read-only layer over what holds secrets, and over sockets that lead outside. Files need a file, folders a folder.
+  for (const { path, folder } of [...hiddenEntries(home), ...outsideSockets(env)]) {
     if (folder) args.push('--tmpfs', path);
     else args.push('--ro-bind', '/dev/null', path);
   }
   if (!config.network) args.push('--unshare-net');
-  args.push('--die-with-parent', '--new-session', '--chdir', real(cwd));
+  for (const name of secretVariables(env)) args.push('--unsetenv', name);
+  // Programs outside are neither seen nor signalled, and shared memory with them is gone.
+  args.push('--unshare-pid', '--unshare-ipc', '--die-with-parent', '--new-session', '--chdir', real(cwd));
   return args;
 }
 
-/** Turns a shell invocation into one that runs inside the sandbox. */
-export function sandboxWrapper(kind: SandboxKind, cwd: string, config: SandboxConfig = {}): (file: string, args: string[]) => { file: string; args: string[] } {
-  return (file, args) =>
-    kind === 'bwrap'
-      ? { file: 'bwrap', args: [...bwrapArgs(cwd, config), file, ...args] }
-      : { file: SEATBELT, args: ['-p', seatbeltProfile(cwd, config), file, ...args] };
+/** Turns a shell invocation into one that runs inside the sandbox. On macOS `env -u` takes the secrets away. */
+export function sandboxWrapper(kind: SandboxKind, cwd: string, config: SandboxConfig = {}, env: NodeJS.ProcessEnv = process.env): (file: string, args: string[]) => { file: string; args: string[] } {
+  return (file, args) => {
+    if (kind === 'bwrap') return { file: 'bwrap', args: [...bwrapArgs(cwd, config, homedir(), env), file, ...args] };
+    const secrets = secretVariables(env);
+    const unset = secrets.length ? ['/usr/bin/env', ...secrets.flatMap((name) => ['-u', name])] : [];
+    return { file: SEATBELT, args: ['-p', seatbeltProfile(cwd, config), ...unset, file, ...args] };
+  };
 }

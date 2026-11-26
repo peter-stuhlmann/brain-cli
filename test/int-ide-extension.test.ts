@@ -1,15 +1,14 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { IdeLink } from '../src/ide.js';
-import { EXTENSION_DIR, extension, FakeEditor, raw, Range, textEditor, until, Uri, useIdeSandbox, type Bridge, type BridgeOptions } from './support/int-ide-fake-editor.js';
+import * as vscodeModule from './support/vscode-module.js';
+import { extension, FakeEditor, raw, Range, textEditor, until, Uri, useIdeSandbox, type Bridge, type BridgeOptions } from './support/int-ide-fake-editor.js';
 
 /** The extension at the edges: odd requests, an editor without some things, and the start and end of a window. */
 
 const sandbox = useIdeSandbox();
-const load = createRequire(import.meta.url);
 
 /** An extension for a window with these folders, not yet activated; it is switched off after the test. */
 function created(folders: string[] = [sandbox.work], options?: BridgeOptions):{ fake: FakeEditor; bridge: Bridge } {
@@ -73,6 +72,15 @@ describe('starting and stopping', () => {
     expect(await listening(bridge.port)).toBe(false);
   });
 
+  it('starts brain without a port to name while its server is still starting, so brain goes by the folder', async () => {
+    const { fake, bridge } = created();
+    const activation = bridge.activate(context());
+    await fake.run('brain.start');
+    await activation;
+    expect(fake.terminals[0]?.env).toEqual({});
+    expect(fake.terminals[0]?.sent).toEqual([{ text: 'brain', enter: true }]);
+  });
+
   it('can be switched off before it was started', async () => {
     const { fake, bridge } = created();
     await bridge.deactivate();
@@ -102,58 +110,31 @@ describe('starting and stopping', () => {
 });
 
 describe('the module VS Code loads', () => {
-  const vscodeFolder = (): string => join(sandbox.home, 'node_modules');
+  // In the tests the module `vscode` is a stand-in (see vitest.config.ts), with a window of its own.
+  const window = vscodeModule.editor;
 
-  /** Makes `require('vscode')` in the extension give the API of `fake`, as it does in the editor. Returns how to undo it. */
-  function provideVscode(fake: FakeEditor): () => void {
-    mkdirSync(join(vscodeFolder(), 'vscode'), { recursive: true });
-    writeFileSync(join(vscodeFolder(), 'vscode', 'index.js'), 'module.exports = {};\n');
-    const fromThere = createRequire(join(vscodeFolder(), 'loader.js'));
-    const path = fromThere.resolve('vscode');
-    fromThere(path);
-    const cached = fromThere.cache[path];
-    const extensionModule = load.cache[load.resolve(join(EXTENSION_DIR, 'extension.js'))];
-    if (!cached || !extensionModule) throw new Error('The modules are not where they were loaded.');
-    cached.exports = fake.api;
-    // The extension looks for `vscode` where its own module looks for packages: one more folder to look in.
-    extensionModule.paths.push(vscodeFolder());
-    return () => {
-      extensionModule.paths.splice(extensionModule.paths.indexOf(vscodeFolder()), 1);
-      delete fromThere.cache[path];
-    };
-  }
-
-  let undo: (() => void) | undefined;
   afterEach(async () => {
     await extension.deactivate();
-    undo?.();
-    undo = undefined;
-  });
-
-  it('starts the extension with the editor API, and ends it again', async () => {
-    const fake = new FakeEditor([sandbox.work]);
-    undo = provideVscode(fake);
-    await extension.activate(context());
-    expect(fake.commands.size).toBe(4);
-    const [lock] = readdirLocks();
-    expect(lock).toBeDefined();
-    await extension.deactivate();
-    expect(fake.commands.size).toBe(0);
-    expect(readdirLocks()).toEqual([]);
-    // Once more is nothing.
-    await extension.deactivate();
-  });
-
-  it('takes the API it is handed instead', async () => {
-    const fake = new FakeEditor([sandbox.work]);
-    await extension.activate(context(), fake.api);
-    expect(fake.commands.size).toBe(4);
   });
 
   function readdirLocks(): string[] {
     const folder = join(sandbox.home, 'ide');
     return existsSync(folder) ? readdirSync(folder) : [];
   }
+
+  it('starts the extension with the editor API, and ends it again', async () => {
+    const subscriptions = context();
+    await extension.activate(subscriptions);
+    expect(window.commands.size).toBe(4);
+    expect(subscriptions.subscriptions).toHaveLength(1);
+    const [lock] = readdirLocks();
+    expect(lock).toBeDefined();
+    await extension.deactivate();
+    expect(window.commands.size).toBe(0);
+    expect(readdirLocks()).toEqual([]);
+    // Once more is nothing.
+    await extension.deactivate();
+  });
 });
 
 describe('requests', () => {
@@ -181,6 +162,13 @@ describe('requests', () => {
     expect([pathless.status, JSON.parse(pathless.body)]).toEqual([400, { error: 'The address of the request cannot be read.' }]);
   });
 
+  it('answers 500 with the reason when the editor itself fails, here at a folder it cannot open as a file', async () => {
+    const { info } = await sandbox.start();
+    const answer = await raw(info.port, { path: '/open', token: info.token, body: JSON.stringify({ file: sandbox.work }) });
+    expect(answer.status).toBe(500);
+    expect(JSON.parse(answer.body)).toEqual({ error: expect.stringMatching(/EISDIR/) });
+  });
+
   it('holds a question for the usual time when the client names none, or none that is a number', async () => {
     const { fake, bridge, info } = await sandbox.start();
     const file = sandbox.write('a.ts', 'zero\n');
@@ -197,11 +185,10 @@ describe('requests', () => {
 describe('what the editor has and lacks', () => {
   it('names itself VS Code when the editor has no name, and lists only folders on disk', async () => {
     const { fake, bridge } = created();
-    fake.api.env = undefined;
+    fake.api.env = { appName: '' };
     fake.api.workspace.workspaceFolders = undefined;
     await bridge.activate(context());
     expect(await status(bridge)).toMatchObject({ ideName: 'VS Code', workspaceFolders: [] });
-    fake.api.env = { appName: '' };
     fake.api.workspace.workspaceFolders = [
       { uri: Uri.other('vscode-remote', '/srv/project'), name: 'remote', index: 0 },
       { uri: Uri.file(sandbox.work), name: 'work', index: 1 },

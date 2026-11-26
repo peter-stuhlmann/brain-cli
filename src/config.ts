@@ -1,6 +1,9 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import type { Capabilities } from './capabilities.js';
+import { KEYCHAIN_PREFIX, keyFromKeychain } from './keychain.js';
+import type { Price } from './prices.js';
 import type { Settings } from './settings.js';
 
 export const PROVIDERS = ['openai-compatible', 'openai', 'anthropic', 'google', 'azure', 'bedrock'] as const;
@@ -11,7 +14,7 @@ export interface Profile {
   model: string;
   /** Base URL of the API, e.g. http://localhost:11434/v1 */
   baseURL?: string;
-  /** The key itself, or "env:NAME" to read it from an environment variable. */
+  /** The key itself, "env:NAME" to read it from an environment variable, or "keychain:NAME" for one in the keychain of the system. */
   apiKey?: string;
   /** Set to false for models without tool-call support (plain chat). */
   tools?: boolean;
@@ -31,6 +34,8 @@ export interface Profile {
   effort?: Effort;
   /** A model to switch to when this one is overloaded or not available. */
   fallbackModel?: string;
+  /** What each model of this profile can do, as `brain config` found out (see capabilities.ts). */
+  capabilities?: Record<string, Capabilities>;
 }
 
 /** An MCP server: either a program to start (`command`) or an address to connect to (`url`). */
@@ -62,6 +67,10 @@ export interface Config extends Settings {
   subAgentDepth?: number;
   /** What a new Git worktree starts from: "fresh" (default) is the main branch as the remote has it, "head" the current commit. */
   worktree?: { baseRef?: 'fresh' | 'head' };
+  /** Prices of models by their name, in US dollars per million tokens; they win over the public list. */
+  prices?: Record<string, Price>;
+  /** false: the public price list is not fetched (the costs of models without a price of their own are then not known). */
+  priceList?: boolean;
 }
 
 export const DEFAULT_CONTEXT_WINDOW = 128_000;
@@ -122,7 +131,8 @@ export function loadConfig(): Config {
 }
 
 export function saveConfig(config: Config, platform: NodeJS.Platform = process.platform): void {
-  mkdirSync(configDir(), { recursive: true });
+  // The folder holds keys, sign-ins and conversations: only the user may look into it.
+  mkdirSync(configDir(), { recursive: true, mode: 0o700 });
   const file = configPath();
   writeFileSync(file, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
   // The config may hold API keys: keep it private where the OS supports it.
@@ -136,9 +146,15 @@ function asProvider(value: string): ProviderId {
   throw new ConfigError(`Unknown provider "${value}". Use one of: ${PROVIDERS.join(', ')}`);
 }
 
-/** Resolves "env:NAME" references. Returns undefined when no key is configured. */
+/** Resolves "env:NAME" and "keychain:NAME" references. Returns undefined when no key is configured. */
 export function resolveApiKey(value: string | undefined, env: NodeJS.ProcessEnv = process.env): string | undefined {
   if (!value) return undefined;
+  if (value.startsWith(KEYCHAIN_PREFIX)) {
+    const name = value.slice(KEYCHAIN_PREFIX.length);
+    const key = keyFromKeychain(name);
+    if (!key) throw new ConfigError(`The key "${name}" is not in the keychain of this system (referenced as apiKey "${value}"). Enter it again with: brain config`);
+    return key;
+  }
   if (!value.startsWith('env:')) return value;
   const name = value.slice(4);
   const key = env[name];

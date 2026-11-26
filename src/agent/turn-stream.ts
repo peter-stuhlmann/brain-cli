@@ -5,6 +5,7 @@ import { describeCall, renderError } from '../display.js';
 import type { HookEvent, HookOutcome } from '../hooks.js';
 import { cacheMarker } from '../providers.js';
 import { pc } from '../ui.js';
+import { modelKeyOf } from '../model-tiers.js';
 import { addUsage, conversationTokens, emptyUsage, usageOfStep, type Usage } from '../usage.js';
 import type { ToolCallGate } from './call-lock.js';
 import { estimatedSize } from './conversation.js';
@@ -43,7 +44,8 @@ export interface StreamHost {
   readonly channel: TurnChannel;
   instructions(): string | SystemModelMessage;
   tools(): ToolSet | undefined;
-  count(usage: Usage): void;
+  /** Counts what requests used, for the model of `profile` (the session's when it is left out). */
+  count(usage: Usage, profile?: ResolvedProfile): void;
   save(): void;
 }
 
@@ -51,8 +53,8 @@ export interface StreamHost {
 export interface TurnSettings {
   /** The level of reasoning the model is asked for. */
   reasoning(): Effort | undefined;
-  /** What changes for the next step: the model, and which tools are offered. */
-  step(): { model?: LanguageModel; activeTools?: string[] };
+  /** What changes for the next step: the model (with the profile it is made from), and which tools are offered. */
+  step(): { model?: LanguageModel; profile?: ResolvedProfile; activeTools?: string[] };
 }
 
 /** What an attempt has got done so far. */
@@ -60,7 +62,10 @@ interface Attempt {
   readonly history: ModelMessage[];
   /** Messages of the steps that ran to their end, with the messages sent into the turn in their place. */
   readonly completed: ModelMessage[];
-  spent: Usage;
+  /** What the steps used, by the model that did them: a skill can change the model during the turn. */
+  readonly spent: Map<string, { profile: ResolvedProfile; usage: Usage }>;
+  /** The profile of the model of the step that runs. */
+  stepProfile: ResolvedProfile;
   /** Something of the answer is on screen, so the request cannot be made again unnoticed. */
   visible: boolean;
   aborted: boolean;
@@ -73,7 +78,7 @@ const outcome = (status: TurnResult, overflow = false): RunOutcome => ({ status,
 /** Streams the answer to `history`, runs the tools, and stores what happened in the conversation. */
 export async function runAttempt(host: StreamHost, turn: TurnSettings, history: ModelMessage[], signal: AbortSignal): Promise<RunOutcome> {
   const { term, maxSteps } = host.opts;
-  const attempt: Attempt = { history, completed: [], spent: emptyUsage(), visible: false, aborted: false, steps: 0 };
+  const attempt: Attempt = { history, completed: [], spent: new Map(), stepProfile: host.session.profile, visible: false, aborted: false, steps: 0 };
   host.gate.announced.clear();
   const steering = host.channel.open();
   term.startSpinner();
@@ -97,7 +102,7 @@ export async function runAttempt(host: StreamHost, turn: TurnSettings, history: 
     return await failed(host, turn, attempt, err, signal);
   } finally {
     host.channel.close();
-    host.count(attempt.spent);
+    for (const { profile, usage } of attempt.spent.values()) host.count(usage, profile);
     host.save();
   }
 }
@@ -122,7 +127,12 @@ async function streamAnswer(host: StreamHost, turn: TurnSettings, attempt: Attem
       host.channel.stepEnded(step.stepNumber);
       for (const message of sent) host.opts.onEvent?.({ type: message.role === 'assistant' ? 'assistant' : 'user', message });
     },
-    prepareStep: ({ messages, steps: done }) => ({ messages: prepareRequest(host, messages, done.at(-1)?.usage), ...turn.step() }),
+    prepareStep: ({ messages, steps: done }) => {
+      const { profile, ...changes } = turn.step();
+      // The step is counted for the model that does it.
+      attempt.stepProfile = profile ?? host.session.profile;
+      return { messages: prepareRequest(host, messages, done.at(-1)?.usage), ...changes };
+    },
   });
   for await (const part of result.fullStream) follow(host, attempt, part);
 }
@@ -157,7 +167,7 @@ function follow(host: StreamHost, attempt: Attempt, part: TextStreamPart<ToolSet
     case 'finish-step':
       attempt.steps++;
       attempt.lastFinish = part.finishReason;
-      attempt.spent = addUsage(attempt.spent, usageOfStep(part.usage));
+      spend(attempt, attempt.stepProfile, usageOfStep(part.usage));
       host.session.contextTokens = conversationTokens(part.usage) ?? estimatedSize([...attempt.history, ...attempt.completed]);
       break;
     case 'abort':
@@ -166,6 +176,12 @@ function follow(host: StreamHost, attempt: Attempt, part: TextStreamPart<ToolSet
     case 'error':
       throw part.error;
   }
+}
+
+/** Adds what a step used to what its model used in the attempt. */
+function spend(attempt: Attempt, profile: ResolvedProfile, usage: Usage): void {
+  const key = modelKeyOf(profile);
+  attempt.spent.set(key, { profile, usage: addUsage(attempt.spent.get(key)?.usage ?? emptyUsage(), usage) });
 }
 
 /**

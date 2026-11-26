@@ -95,8 +95,10 @@ describe('parseSkill', () => {
     expect(parseSkill('---\ndescription: "  "\n---\n', 'named', 'n.md', project).description).toBe('named');
   });
 
-  it('leaves out the short names of Claude models and cuts long descriptions', () => {
-    for (const model of ['inherit', 'Sonnet', 'opus', 'haiku', 'fable']) expect(parseSkill(`---\nmodel: ${model}\n---\nx`, 'x', 'x.md', project).model).toBeUndefined();
+  it('leaves out "inherit" as the model, keeps a size, and cuts long descriptions', () => {
+    expect(parseSkill('---\nmodel: Inherit\n---\nx', 'x', 'x.md', project).model).toBeUndefined();
+    // A size, or Claude Code's name for one, is kept: model-tiers.ts makes it the model of that size.
+    for (const model of ['Sonnet', 'opus', 'haiku', 'fable', 'small']) expect(parseSkill(`---\nmodel: ${model}\n---\nx`, 'x', 'x.md', project).model).toBe(model);
     const long = parseSkill(`---\ndescription: ${'word '.repeat(500)}\n---\nx`, 'x', 'x.md', project).description;
     expect(long.length).toBeLessThanOrEqual(1536);
     expect(long.length).toBeGreaterThan(1500);

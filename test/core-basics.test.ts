@@ -477,10 +477,11 @@ describe('skills', () => {
 
   it('puts together what skills in use set for a turn', () => {
     const skill = (over: Partial<Skill>) => ({ name: 's', ...over }) as Skill;
-    const session = { specificationVersion: 'v4', provider: 'p', modelId: 'session' } as never;
-    const named = (name: string) => ({ specificationVersion: 'v4', provider: 'p', modelId: name }) as never;
+    // A model with the profile it is made from, as the session gives it.
+    const named = (name: string) => ({ model: { specificationVersion: 'v4', provider: 'p', modelId: name } as never, profile: { provider: 'openai-compatible' as const, model: name } });
+    const session = named('session');
     const first = withSkill(skill({ model: 'fast', disallowedTools: ['shell'] }), undefined, named, session);
-    expect(first).toEqual({ model: named('fast'), effort: undefined, banned: new Set(['shell']) });
+    expect(first).toEqual({ chosen: named('fast'), model: named('fast').model, effort: undefined, banned: new Set(['shell']) });
     const second = withSkill(skill({ effort: 'high', disallowedTools: ['web_fetch'] }), first, named, session);
     expect(second.effort).toBe('high');
     expect([...second.banned]).toEqual(['shell', 'web_fetch']);

@@ -1,4 +1,5 @@
 import type { Agent } from './agent.js';
+import type { RecorderSpec, VoiceInput } from './voice.js';
 import type { Approver } from './approval.js';
 import type { Scheduler } from './cron.js';
 import type { McpHub } from './mcp.js';
@@ -28,6 +29,10 @@ export interface ReplContext {
   standing?: StandingInstructions;
   /** The settings in force, for /config and /status. */
   settings?: Settings;
+  /** Speech input at the input line (/voice); only in an interactive session. */
+  voice?: VoiceInput;
+  /** Finds the program that records from the microphone; `findRecorder` by default. */
+  recorder?: () => RecorderSpec | undefined;
   /** What `/status` says about where settings come from. */
   settingSources?: string[];
   /** What the sandbox does, for /sandbox. */
