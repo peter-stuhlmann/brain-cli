@@ -526,7 +526,7 @@ Geplante Prompts werden gesendet, wenn gerade nichts läuft. Ein Auftrag, den da
 | `mcp__<server>__<tool>` | Tools aus [MCP-Servern](#mcp-server) | ja |
 | `list_mcp_resources`, `read_mcp_resource` | Ressourcen von MCP-Servern auflisten und lesen | nur das Lesen, wie ein Aufruf dieses Servers |
 
-- **Shell:** Unter Windows läuft Windows PowerShell (`powershell.exe`), unter macOS und Linux `sh`. Jeder Aufruf startet eine frische Shell. Ein Befehl wird nach zwei Minuten abgebrochen; das Modell kann bis zu zehn Minuten verlangen. Dauerläufer wie ein Dev-Server starten im Hintergrund.
+- **Shell:** Unter Windows läuft Windows PowerShell (`powershell.exe`), unter macOS und Linux `sh`. Jeder Aufruf startet eine frische Shell. Ein Befehl wird nach zwei Minuten abgebrochen; das Modell kann bis zu zehn Minuten verlangen. Dauerläufer wie ein Dev-Server starten im Hintergrund. Ein gestoppter Befehl (Esc, Zeitlimit) endet mit allem, was er gestartet hat; was danach noch seine Ausgabe offen hält, wartet `brain` höchstens eine Sekunde ab. Endet `brain`, auch durch SIGTERM oder ein geschlossenes Terminal (SIGHUP), enden die Befehle im Hintergrund mit.
 - **Suche:** `glob` und `grep` lassen in einem Git-Repository alles aus, was `.gitignore` ausschließt.
 - **Schutz beim Ändern:** Eine vorhandene Datei muss das Modell gelesen haben, bevor es sie ändert. Hat sie sich seitdem auf der Platte geändert, wird die Änderung abgelehnt, damit deine eigenen Bearbeitungen nicht überschrieben werden.
 - **Probleme nach Änderungen:** Gibt es einen Sprachserver für die Datei, erfährt das Modell nach jeder Änderung die Fehler und Warnungen, die er meldet.

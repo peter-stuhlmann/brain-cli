@@ -13,6 +13,12 @@ export const SHELL_NAME = shellName();
 const MAX_OUTPUT_CHARS = 200_000;
 /** What a command in the background keeps once it has printed more than `MAX_OUTPUT_CHARS` that nobody read. */
 const KEPT_WHEN_DROPPING = 150_000;
+/**
+ * How long the output of a stopped command may stay open once its shell has ended. What still
+ * holds it then was left over by the stop: it is ended where it can be found, and its output is
+ * no longer waited for.
+ */
+export const STOP_GRACE_MS = 1000;
 
 export interface ShellResult {
   code: number | null;
@@ -83,15 +89,35 @@ export function killWindowsTree(pid: number): void {
 
 /**
  * Stops a process started with `startShell`, including everything it started itself: `stop`
- * does it, by default with taskkill on Windows and by its process group elsewhere.
+ * does it, by default with taskkill on Windows and by its process group elsewhere. The group is
+ * signalled also once the shell itself has ended: what it started may live on in it, and the id
+ * stays the group's while it has members. On Windows the id of an ended process may be another's.
  */
 export function killTree(child: ChildProcess, platform: NodeJS.Platform = process.platform, stop: (pid: number) => void = platform === 'win32' ? killWindowsTree : killGroup): void {
-  if (child.pid === undefined || child.exitCode !== null) return;
+  if (child.pid === undefined || (platform === 'win32' && child.exitCode !== null)) return;
   try {
     stop(child.pid);
   } catch {
     // already gone
   }
+}
+
+/** Runs a PowerShell script in the background; one that cannot be started changes nothing. */
+function runPowerShell(script: string): void {
+  spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, stdio: 'ignore' }).once('error', () => undefined);
+}
+
+/**
+ * Ends what a command left running after its shell ended at `endedAt`. Elsewhere that is in the
+ * shell's process group, which `killTree` signals. On Windows a child the shell started as it was
+ * stopped can escape taskkill, which ends the tree as it found it: the leftovers are the children of
+ * the shell that came before its end (a later one is another's, whose parent was given the shell's
+ * id again), each ended with its own tree.
+ */
+export function killLeftovers(child: ChildProcess, endedAt: number, platform: NodeJS.Platform = process.platform, run: (script: string) => void = runPowerShell): void {
+  if (platform !== 'win32' || child.pid === undefined) return;
+  const ended = `[DateTimeOffset]::FromUnixTimeMilliseconds(${endedAt}).LocalDateTime`;
+  run(`Get-CimInstance Win32_Process -Filter "ParentProcessId=${child.pid}" | Where-Object { $_.CreationDate -le ${ended} } | ForEach-Object { taskkill /pid $_.ProcessId /T /F }`);
 }
 
 /** For a command that does not read its input: writing to it then fails, which does not matter. */
@@ -116,7 +142,30 @@ export function runShell(command: string, cwd: string, timeoutMs: number, signal
       child.stdin?.end(options.input);
     }
 
-    const kill = () => killTree(child);
+    // A stop ends the tree. Once the shell has ended as well, what still holds its output is
+    // waited for a moment only: then it is ended where it can be found, and let go of.
+    let stopped = false;
+    let endedAt: number | undefined;
+    let grace: NodeJS.Timeout | undefined;
+    const waitForOutput = () => {
+      const at = endedAt;
+      if (!stopped || at === undefined || grace) return;
+      grace = setTimeout(() => {
+        killLeftovers(child, at);
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }, STOP_GRACE_MS);
+    };
+    const kill = () => {
+      stopped = true;
+      killTree(child);
+      waitForOutput();
+    };
+    const exited = () => {
+      endedAt = Date.now();
+      waitForOutput();
+    };
+    child.on('exit', exited);
     const timer = setTimeout(() => {
       result.timedOut = true;
       kill();
@@ -127,6 +176,9 @@ export function runShell(command: string, cwd: string, timeoutMs: number, signal
       if (done) return;
       done = true;
       clearTimeout(timer);
+      // Nobody waits any more: a command let go of keeps its output, also once its shell ends.
+      clearTimeout(grace);
+      child.off('exit', exited);
       signal?.removeEventListener('abort', kill);
       result.code = code;
       resolve(result);

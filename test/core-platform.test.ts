@@ -2,11 +2,12 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { describeNow, describeSystem, snapshotEnvironment } from '../src/context.js';
 import { clipboardImage, ImageError, inlineImage, loadImage, MAX_IMAGE_BYTES, runProgram, type ProgramRunner } from '../src/images.js';
-import { BackgroundShells, killTree, killWindowsTree, runShell, shellInvocation, shellName, startShell } from '../src/tools/shell.js';
+import { BackgroundShells, killLeftovers, killTree, killWindowsTree, runShell, shellInvocation, shellName, startShell, STOP_GRACE_MS, type ShellOptions } from '../src/tools/shell.js';
 import { removeDir } from './helpers.js';
+import { until } from './support/int-ide-fake-process.js';
 
 /** What depends on the operating system: the clipboard, the description of the machine, and running commands. */
 
@@ -181,14 +182,15 @@ describe('running commands', () => {
     expect(windows.args.at(-1)).toContain('\ndir\nif ($LASTEXITCODE) { exit $LASTEXITCODE }');
   });
 
-  it('stops a process group on POSIX and leaves processes alone that are gone', () => {
+  it('stops a process group on POSIX, also once its shell has ended, and nothing that never started', () => {
     const stopped: number[] = [];
     const stop = (pid: number) => stopped.push(pid);
     const fake = (pid: number | undefined, exitCode: number | null) => ({ pid, exitCode }) as ChildProcess;
     killTree(fake(undefined, null), 'linux', stop);
+    // What the shell started may live on in its group after it ended.
     killTree(fake(5, 0), 'linux', stop);
     killTree(fake(7, null), 'linux', stop);
-    expect(stopped).toEqual([7]);
+    expect(stopped).toEqual([5, 7]);
     expect(() =>
       killTree(fake(9, null), 'darwin', () => {
         throw new Error('ESRCH');
@@ -200,8 +202,10 @@ describe('running commands', () => {
 
   it('stops a process tree with taskkill on Windows, and lets a taskkill that is not there change nothing', async () => {
     const stopped: number[] = [];
-    const fake = (pid: number) => ({ pid, exitCode: null }) as ChildProcess;
+    const fake = (pid: number, exitCode: number | null = null) => ({ pid, exitCode }) as ChildProcess;
     killTree(fake(11), 'win32', (pid) => stopped.push(pid));
+    // The id of a process that has ended may be another's by now.
+    killTree(fake(12, 0), 'win32', (pid) => stopped.push(pid));
     expect(stopped).toEqual([11]);
     // By default taskkill is asked, for a process that does not exist; where there is no taskkill, nothing happens either.
     expect(() => killTree(fake(2_000_000_000), 'win32')).not.toThrow();
@@ -223,7 +227,79 @@ describe('running commands', () => {
     expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
   });
 
+  it('changes nothing where PowerShell cannot be started to look for what a stopped command left', async () => {
+    vi.stubEnv('PATH', dir);
+    try {
+      expect(() => killLeftovers({ pid: 2_000_000_000 } as ChildProcess, Date.now(), 'win32')).not.toThrow();
+      await new Promise((wait) => setTimeout(wait, 200)); // the error of a program that cannot be started comes later
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('looks for what a stopped command left on Windows among the children its shell had before it ended', () => {
+    const scripts: string[] = [];
+    const run = (script: string) => scripts.push(script);
+    killLeftovers({ pid: 21 } as ChildProcess, 1_700_000_000_000, 'linux', run);
+    killLeftovers({ pid: undefined } as ChildProcess, 1_700_000_000_000, 'win32', run);
+    killLeftovers({ pid: 21 } as ChildProcess, 1_700_000_000_000, 'win32', run);
+    expect(scripts).toEqual([
+      'Get-CimInstance Win32_Process -Filter "ParentProcessId=21" | Where-Object { $_.CreationDate -le [DateTimeOffset]::FromUnixTimeMilliseconds(1700000000000).LocalDateTime } | ForEach-Object { taskkill /pid $_.ProcessId /T /F }',
+    ]);
+  });
+
   const direct = (code: string) => ({ direct: { file: node, args: ['-e', code] } });
+
+  /** True while a process of this id runs. */
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  /** The program, printing its id, that a command leaves behind holding its output. */
+  const LEFT_BEHIND = 'console.log(process.pid); setTimeout(() => {}, 20000)';
+
+  /**
+   * Stops `command` after `timeoutMs` and once more `abortMs` later, while the first stop still
+   * waits for the output: that second stop changes nothing. Returns the id of what was left behind.
+   */
+  async function stopLeaving(command: string, options: ShellOptions, timeoutMs: number): Promise<number> {
+    const stop = new AbortController();
+    const started = Date.now();
+    const running = runShell(command, dir, timeoutMs, stop.signal, options);
+    setTimeout(() => stop.abort(), timeoutMs + STOP_GRACE_MS / 2);
+    const result = await running;
+    expect(result.timedOut).toBe(true);
+    expect(Date.now() - started).toBeLessThan(timeoutMs + STOP_GRACE_MS + 3000);
+    const left = Number(result.stdout.trim());
+    expect(left).toBeGreaterThan(0);
+    onTestFinished(() => {
+      if (alive(left)) process.kill(left);
+    });
+    return left;
+  }
+
+  // PowerShell ends before the stop and leaves a program behind that taskkill can no longer reach
+  // through it: found as a child of the ended shell, it is ended all the same.
+  it.runIf(process.platform === 'win32')('ends what a stopped command left behind on Windows once its shell ended, and stops waiting for its output', async () => {
+    const left = await stopLeaving(`Start-Process -NoNewWindow '${node}' -ArgumentList '-e','"${LEFT_BEHIND}"'`, {}, 3000);
+    await until(() => !alive(left), 'the program left behind to end', 10_000);
+  });
+
+  // Left behind in the command's process group, which is ended with it; or in a group of its own,
+  // which is beyond reach and only let go of.
+  it.skipIf(process.platform === 'win32').each([
+    ['in its process group', false],
+    ['in a group of its own', true],
+  ])('stops waiting for the output of a stopped command once its shell ended, with a program left %s', async (_, ownGroup) => {
+    const leaving = `require('child_process').spawn(process.execPath, ['-e', '${LEFT_BEHIND}'], { stdio: 'inherit', detached: ${ownGroup} }).unref()`;
+    const left = await stopLeaving('', direct(leaving), 300);
+    if (!ownGroup) await until(() => !alive(left), 'the program left behind to end', 10_000);
+  });
 
   it('keeps at most 200 000 characters of output', async () => {
     const result = await runShell('', dir, 30_000, undefined, direct("for (let i = 0; i < 30; i++) process.stdout.write('x'.repeat(10000))"));
