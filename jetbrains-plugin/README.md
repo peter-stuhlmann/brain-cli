@@ -10,6 +10,7 @@ Verbindet den Terminal-Agenten `brain` mit der IDE. Das Plugin läuft in PhpStor
 - **Aktionen** (im Menü *Tools → brain*):
   - *Start brain in Terminal* (`Strg+Alt+Umschalt+B`, macOS `Cmd+Alt+Umschalt+B`) öffnet einen Tab im Terminal der IDE und startet dort `brain`. Ein zweites Mal bringt denselben Tab nach vorn.
   - *Insert File Reference* tippt `@pfad/zur/datei#L10-20` für die aktuelle Auswahl ins Terminal, ohne Enter. Die Aktion steht auch im Kontextmenü des Editors.
+- **Werkzeugfenster *brain*:** Das Gehirn in der rechten Werkzeugleiste öffnet ein Fenster mit Knöpfen für beide Aktionen; *Start brain in Terminal* steht zusätzlich in seiner Titelleiste.
 - **Einstellung:** Liegt `brain` nicht im `PATH`, lässt sich der Startbefehl unter *Settings → Tools → brain* ändern. Die Einstellung gilt für die IDE, nicht für ein Projekt: Ein fremdes Projekt soll nicht bestimmen, was im Terminal läuft.
 
 ## Installieren
@@ -78,6 +79,7 @@ cd jetbrains-plugin
 | `BrainDiffDialog.kt` | das Diff-Fenster mit *Accept* und *Reject* |
 | `BrainTerminalCustomizer.kt` | setzt `BRAIN_IDE_PORT` in den Terminals des Fensters |
 | `BrainActions.kt` | die beiden Aktionen |
+| `BrainToolWindow.kt` | das Werkzeugfenster *brain* mit seinen Knöpfen |
 | `BrainSettings.kt` | die Einstellung für den Startbefehl und ihre Seite |
 | `Edt.kt` | Aufgaben auf dem Thread der Oberfläche ausführen |
 

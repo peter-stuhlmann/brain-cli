@@ -2,6 +2,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isAbsolute } from 'node:path';
 import type { DiagnosticLike, UriLike } from './editor-api.js';
+import { isRecord } from './values.js';
 
 /** How requests from brain are read and answered, apart from what they ask for. */
 
@@ -72,8 +73,8 @@ export function parseJson(text: string): RequestBody {
   } catch (error) {
     throw new RequestProblem(400, `The request is not valid JSON: ${reason(error)}`);
   }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new RequestProblem(400, 'The request must be a JSON object.');
-  return value as RequestBody;
+  if (!isRecord(value)) throw new RequestProblem(400, 'The request must be a JSON object.');
+  return value;
 }
 
 export function sendJson(response: ServerResponse, status: number, value: unknown): void {

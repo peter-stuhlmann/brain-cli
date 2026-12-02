@@ -1,7 +1,7 @@
 {
   "name": "brain-vscode",
   "displayName": "brain",
-  "description": "Connects the terminal agent brain to the editor: the file and selection in front, the editor's diagnostics, and proposed changes as a diff to accept or reject.",
+  "description": "brain in the editor: a chat window in the side bar, the file and selection in front, the editor's diagnostics, and proposed changes as a diff to accept or reject.",
   "version": "0.1.0",
   "publisher": "brain-cli",
   "license": "MIT",
@@ -25,11 +25,51 @@
     "onStartupFinished"
   ],
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "brain",
+          "title": "brain",
+          "icon": "media/brain.svg"
+        }
+      ],
+      "secondarySidebar": [
+        {
+          "id": "brain-secondary",
+          "title": "brain",
+          "icon": "media/brain.svg"
+        }
+      ]
+    },
+    "views": {
+      "brain": [
+        {
+          "type": "webview",
+          "id": "brain.chat",
+          "name": "Chat",
+          "icon": "media/brain.svg"
+        }
+      ],
+      "brain-secondary": [
+        {
+          "type": "webview",
+          "id": "brain.chatSecondary",
+          "name": "Chat",
+          "icon": "media/brain.svg"
+        }
+      ]
+    },
     "commands": [
       {
         "command": "brain.start",
         "title": "Start in terminal",
         "category": "brain"
+      },
+      {
+        "command": "brain.openChat",
+        "title": "Open chat in new tab",
+        "category": "brain",
+        "icon": "media/brain.svg"
       },
       {
         "command": "brain.insertReference",
@@ -60,6 +100,10 @@
           "command": "brain.rejectDiff",
           "when": "brain.diffActive && isInDiffEditor && resourceScheme == 'brain-diff'",
           "group": "navigation@2"
+        },
+        {
+          "command": "brain.openChat",
+          "group": "navigation@9"
         }
       ],
       "commandPalette": [
@@ -70,6 +114,13 @@
         {
           "command": "brain.rejectDiff",
           "when": "brain.diffActive"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "brain.openChat",
+          "when": "view == brain.chat || view == brain.chatSecondary",
+          "group": "navigation"
         }
       ]
     },

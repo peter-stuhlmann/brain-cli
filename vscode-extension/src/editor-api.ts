@@ -7,6 +7,8 @@
  * that the real ones, which take VS Code's own classes, are accepted for them.
  */
 
+import type { FromView } from './protocol.js';
+
 export interface Disposable {
   dispose(): unknown;
 }
@@ -74,13 +76,41 @@ export interface WorkspaceFolderLike {
   readonly uri: UriLike;
 }
 
+/** The page of a webview: the chat window. */
+export interface WebviewLike {
+  html: string;
+  options: { readonly enableScripts?: boolean; readonly localResourceRoots?: readonly UriLike[] };
+  /** What the content security policy names for the page's own files. */
+  readonly cspSource: string;
+  asWebviewUri(uri: UriLike): UriLike;
+  postMessage(message: unknown): PromiseLike<boolean>;
+  /** What the page sends; VS Code types it as anything, the page of the chat sends these. */
+  readonly onDidReceiveMessage: EditorEvent<FromView>;
+}
+
+/** A webview in the side bar. */
+export interface WebviewViewLike {
+  readonly webview: WebviewLike;
+  readonly onDidDispose: EditorEvent<void>;
+}
+
+/** A webview in a tab of the editor. */
+export interface WebviewPanelLike {
+  readonly webview: WebviewLike;
+  readonly onDidDispose: EditorEvent<void>;
+  /** The editor's own type allows a pair of icons too; the extension only sets one. */
+  iconPath?: unknown;
+  reveal(): void;
+}
+
 /**
  * The type parameters are the editor's own kinds of tab, document and range. Some of
  * its methods take back only what it made itself: the tabs it lists, to close them, and
  * the documents it opened, to show them with a range of its own.
  */
 export interface EditorApi<Tab extends TabLike = TabLike, Doc extends DocumentLike = DocumentLike, Range extends RangeLike = RangeLike> {
-  readonly Uri: { file(path: string): UriLike };
+  readonly Uri: { file(path: string): UriLike; parse(value: string): UriLike; joinPath(base: UriLike, ...segments: string[]): UriLike };
+  readonly ViewColumn: { readonly Active: number };
   readonly Range: new (startLine: number, startCharacter: number, endLine: number, endCharacter: number) => Range;
   readonly TabInputText: abstract new (...args: never[]) => { readonly uri: UriLike };
   readonly TabInputTextDiff: abstract new (...args: never[]) => { readonly modified: UriLike };
@@ -102,6 +132,9 @@ export interface EditorApi<Tab extends TabLike = TabLike, Doc extends DocumentLi
     createTerminal(options: { name: string; env: Record<string, string> }): TerminalLike;
     showWarningMessage(message: string): PromiseLike<unknown>;
     showInformationMessage(message: string): PromiseLike<unknown>;
+    showOpenDialog(options: { canSelectMany: boolean; openLabel: string }): PromiseLike<UriLike[] | undefined>;
+    registerWebviewViewProvider(viewId: string, provider: { resolveWebviewView(view: WebviewViewLike): void }, options: { webviewOptions: { retainContextWhenHidden: boolean } }): Disposable;
+    createWebviewPanel(viewType: string, title: string, column: number, options: { readonly enableScripts?: boolean; readonly retainContextWhenHidden?: boolean }): WebviewPanelLike;
   };
   readonly workspace: {
     readonly workspaceFolders: readonly WorkspaceFolderLike[] | undefined;
@@ -109,6 +142,7 @@ export interface EditorApi<Tab extends TabLike = TabLike, Doc extends DocumentLi
     registerTextDocumentContentProvider(scheme: string, provider: { provideTextDocumentContent(uri: UriLike): string }): Disposable;
     openTextDocument(uri: UriLike): PromiseLike<Doc>;
     getConfiguration(section: string): { get(key: string): unknown };
+    findFiles(include: string, exclude: string, maxResults: number): PromiseLike<readonly UriLike[]>;
   };
   readonly languages: {
     getDiagnostics(uri: UriLike): readonly DiagnosticLike[];
@@ -123,4 +157,6 @@ export interface EditorApi<Tab extends TabLike = TabLike, Doc extends DocumentLi
 /** What VS Code hands to `activate`, as far as the extension needs it. */
 export interface ExtensionContextLike {
   readonly subscriptions: Disposable[];
+  /** Where the extension is installed: the chat window loads its script and styles from there. */
+  readonly extensionUri: UriLike;
 }

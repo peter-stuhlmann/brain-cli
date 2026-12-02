@@ -47,6 +47,8 @@ export interface ToolsetSession {
   readonly verbose: boolean;
   /** False when the model cannot read images: it is then offered no tool to look at one. */
   readonly seesImages: boolean;
+  /** Tools switched off for now (`Agent.switchTools`), which can come back, unlike those of --disallowedTools. */
+  readonly switchedOff: ReadonlySet<string>;
   /** Asks the hooks of the user about a new task or the end of one; returns their reason when they refuse. */
   taskHook(event: 'TaskCreated' | 'TaskCompleted', task: Task): Promise<string | undefined>;
   /** What makes images in this session, if anything does: then the model is offered create_image. */
@@ -172,7 +174,7 @@ export class SessionToolset {
     // Which tools there are can be narrowed: by `--tools` and `--disallowedTools`, and by the definition of the agent the session runs as.
     const every: ToolSet = { ...createTools(this.context()), ...extras, ...opts.extraTools };
     const only = opts.onlyTools ?? opts.mainAgent?.tools;
-    const banned = new Set([...(opts.withoutTools ?? []), ...(opts.mainAgent?.disallowedTools ?? [])]);
+    const banned = new Set([...(opts.withoutTools ?? []), ...(opts.mainAgent?.disallowedTools ?? []), ...this.host.session.switchedOff]);
     const offered = (name: string) => !banned.has(name) && (!only || only.includes(name) || (name.startsWith('mcp__') && only.some((wanted) => name.startsWith(wanted))));
     const kept = Object.fromEntries(Object.entries(every).filter(([name]) => offered(name)));
     return wrapTools(kept, this.display(), { lock: this.host.lock, images: this.host.images, gate: this.host.gate }, this.wrapHost);

@@ -937,7 +937,19 @@ Ein Server startet erst, wenn das Modell eine passende Datei anfasst. `brain doc
 
 Die Erweiterung in [`vscode-extension/`](vscode-extension/README.md) verbindet VS Code und `brain`. Sie liegt nicht im Marketplace. `npm run package:vscode` baut die Datei `vscode-extension/brain-vscode-0.1.0.vsix`, und `code --install-extension vscode-extension/brain-vscode-0.1.0.vsix` installiert sie. Mehr dazu in ihrer [README](vscode-extension/README.md#bauen-und-installieren).
 
-- **Auswahl:** Das Modell sieht, welche Datei offen ist und was du markiert hast; unter der Eingabe steht dann etwa „⧉ 12 lines selected in app.ts“.
+- **Chat-Fenster:** Wie bei Claude Code gibt es das Gehirn an drei Stellen: in der linken Aktivitätsleiste, in der rechten Seitenleiste (Ctrl+Alt+B) und als Knopf oben rechts über jedem Editor. Der Knopf öffnet den Chat als Tab. Jede Stelle ist ein eigener Chat. Antworten erscheinen formatiert, während sie entstehen. Werkzeugaufrufe stehen als aufklappbare Karten mit ihrem Ergebnis darin. Freigaben, Fragen des Modells und der Plan kommen als Knöpfe, mit dem Befehl oder der Änderung darüber.
+  - **Eingabe:** Enter schickt ab, Shift+Enter beginnt eine neue Zeile. `@` schlägt Dateien des Projekts vor, `/` am Anfang die Skills. Bilder fügst du mit Ctrl+V ein. Esc oder der Stopp-Knopf bricht ab, und was du währenddessen schickst, kommt danach dran.
+  - **Leiste unter der Eingabe:**
+    - **„+“** öffnet ein Menü. *Upload from computer* hängt Dateien an, Bilder als Bilder, andere Dateien als `@pfad`. *Add context* tippt ein `@` und schlägt Dateien vor. *Browse the web* schaltet `web_fetch` und `web_search` aus und wieder an.
+    - **„/“** listet die Skills.
+    - **Das Modell** wählst du aus der Liste des Anbieters, mit dem Effort (wie stark das Modell nachdenkt) darunter. Der Effort steht neben dem Modellnamen.
+    - **Das Mikrofon:** Ein Klick nimmt auf, der nächste beendet die Aufnahme, und das Gesagte landet im Eingabefeld. Esc verwirft die Aufnahme.
+    - **Der Modus** (Fragen vor Änderungen, Änderungen ohne Fragen, Plan) wechselt per Klick oder Shift+Tab.
+    - **Daneben** stehen die Datei und die Zeilen, die du markiert hast.
+    - **Was das Modell nicht kann, bietet das Fenster nicht an.** Liest es keine Bilder (laut `brain config check`), werden eingefügte oder hochgeladene Bilder nicht angehängt. Das Fenster sagt das dann. Das Mikrofon erscheint nur, wenn ein Modell Sprache aufschreiben kann (`models.voice` oder ein Modell, das Audio versteht) und etwas auf dem Rechner aufnehmen kann. Den Web-Schalter gibt es nur, wenn die Web-Werkzeuge nicht abgeschaltet sind.
+  - **Oben:** Hier liegen frühere Gespräche dieses Ordners zum Fortsetzen, ein neues Gespräch und „in einem Terminal öffnen“. *brain: Open chat in new tab* (auch über das Symbol in der Titelleiste der Ansicht) öffnet einen weiteren Chat als Tab im Editor.
+  - **Was dahinter läuft:** Jedes Chat-Fenster startet sein eigenes `brain` mit `--input-format stream-json --output-format stream-json --remote-questions` (siehe [Skripte und Automatisierung](#skripte-und-automatisierung)), im ersten Ordner des Fensters und mit diesem Fenster verbunden. Endet `brain` mit einem Fehler, zeigt das Fenster, was `brain` dazu gesagt hat, und bietet an, das Gespräch neu zu starten.
+- **Auswahl:** Das Modell sieht, welche Datei offen ist und was du markiert hast; im Terminal steht unter der Eingabe dann etwa „⧉ 12 lines selected in app.ts“.
 - **Änderungen:** Dateiänderungen erscheinen im Diff-Editor von VS Code. Dort nimmst du sie mit den Knöpfen „Accept change“ oder „Reject change“ an oder lehnst sie ab.
 - **Probleme:** Das Tool `ide_diagnostics` liefert die Probleme, die VS Code anzeigt.
 - **Befehle:** „brain: Start in terminal“ (Ctrl+Alt+Shift+B, auf dem Mac Cmd+Alt+Shift+B) startet `brain` im Terminal von VS Code und verbindet es. „brain: Insert file reference“ fügt `@datei#L10-20` für die Markierung ein. Die Einstellung `brain.command` legt fest, welcher Befehl gestartet wird, falls `brain` nicht im `PATH` liegt.
@@ -947,6 +959,7 @@ Das Plugin in [`jetbrains-plugin/`](jetbrains-plugin/README.md) verbindet PhpSto
 - **Änderungen:** Sie erscheinen in einem eigenen Diff-Fenster der IDE mit den Knöpfen „Accept“ und „Reject“.
 - **Probleme:** `ide_diagnostics` liefert die Fehler und Warnungen, die die IDE in geöffneten Dateien markiert hat.
 - **Befehle:** *Tools → brain → Start brain in Terminal* (Ctrl+Alt+Shift+B, auf dem Mac Cmd+Alt+Shift+B) startet `brain` im Terminal der IDE. *Insert File Reference* (auch im Kontextmenü des Editors) fügt `@datei#L10-20` ein. Den Startbefehl legst du unter *Settings → Tools → brain* fest.
+- **Icon:** Das Gehirn in der rechten Werkzeugleiste öffnet das Werkzeugfenster *brain* mit Knöpfen für beide Aktionen.
 
 In einem Terminal, das die Erweiterung geöffnet hat, verbindet sich `brain` von selbst; beim JetBrains-Plugin gilt das für jedes Terminal des Projektfensters. Aus einem anderen Terminal verbindet `brain --ide` oder `/ide`. Erweiterung und Plugin lauschen nur auf `127.0.0.1` und verlangen einen Schlüssel, der in `~/.brain/ide/` liegt.
 
@@ -1175,6 +1188,14 @@ brain -p "Liste die Endpunkte" --json-schema '{"type":"object","properties":{"en
 - **`json`:** am Ende ein Objekt mit `result`, `session_id`, `num_turns`, `usage`, `is_error`, `subtype` und `permission_denials` (was abgelehnt wurde). `total_cost_usd` ist immer 0, siehe [Grenzen](#grenzen).
 - **`stream-json`:** eine JSON-Zeile je Ereignis: zuerst `system`/`init` (Modell, Tools, MCP-Server, Skills, Plugins), dann `assistant`- und `user`-Nachrichten (mit `tool_use`- und `tool_result`-Blöcken, `parent_tool_use_id` bei Unter-Agenten), mit `--include-partial-messages` auch `stream_event`, am Ende `result`. Wie bei Claude Code nur zusammen mit `--verbose`.
 - **Eingabe als Strom:** Mit `--input-format stream-json` liest `brain` eine Nachricht je Zeile und beantwortet sie der Reihe nach.
+- **Steuerzeilen:** Auf demselben Strom nimmt `brain` jederzeit Anfragen wie die von Claude Codes SDK an: `{"type":"control_request","request_id":"1","request":{"subtype":"interrupt"}}` bricht die Arbeit an der laufenden Nachricht ab und liest die nächste. `set_permission_mode` (mit `mode`) setzt den Modus, `set_model` (mit `model`) wechselt das Modell, `brain_models` nennt die Modelle zur Auswahl. Dazu kommen:
+  - `set_effort` (mit `effort`, auch `auto`) setzt den Effort.
+  - `set_web` (mit `enabled`) schaltet die Web-Werkzeuge an oder aus.
+  - `brain_status` sagt, was die Sitzung gerade bietet: `{"model","effort","efforts","images","voice","web":"on"|"off"|"none"}`. Mit diesem Stand antworten auch `set_model`, `set_effort` und `set_web`.
+  - `brain_record` (mit `action`: `start`, `stop` oder `cancel`) nimmt über das Mikrofon auf. `stop` antwortet mit `{"text":"…"}`, dem, was gesagt wurde.
+
+  Jede Anfrage bekommt eine Zeile `{"type":"control_response","response":{"subtype":"success"|"error","request_id":"1",…}}` zurück.
+- **Fragen über den Strom:** Mit `--remote-questions` fragt `brain` nicht ab, sondern stellt seine Fragen auf dem Strom: Freigaben, `ask_user`, Plan-Freigabe, auch die beim Start. `{"type":"control_request","request_id":"brain-1","request":{"subtype":"brain_choose","title":"Run this command?","choices":[{"label":"Yes"},…],"initial":0,"multi":false,"context":"• Run npm test"}}` wird mit `{"type":"control_response","response":{"subtype":"success","request_id":"brain-1","response":{"picked":[0]}}}` beantwortet, eine Textfrage (`brain_question`) mit `{"answer":"…"}`. `context` ist, was `brain` seit der letzten Frage gezeigt hat, etwa der Befehl oder die Änderung. Wird eine Frage zurückgezogen (bei `interrupt`), kommt `{"type":"control_cancel_request","request_id":"brain-1"}`. Setzt `--resume` ein Gespräch fort, schreibt `brain` nach `init` eine Zeile `system`/`history` mit den Nachrichten bis dahin. Nach einem Fehler geht es mit der nächsten Nachricht weiter. So arbeitet das Chat-Fenster der [VS-Code-Erweiterung](#editor-vs-code-jetbrains).
 - **`--json-schema`:** Das Modell gibt das Ergebnis zusätzlich als Objekt nach dem Schema zurück (`structured_output`).
 - **Runden:** `--max-turns <n>` begrenzt, wie viele Runden aus Modellantwort und Tool-Aufruf eine Nachricht höchstens braucht (Standard 50).
 - **Freigaben ohne Terminal:** Was nicht durch eine Regel oder `--yes` erlaubt ist, wird abgelehnt. `--permission-prompt-tool mcp__server__tool` lässt stattdessen ein MCP-Tool entscheiden; es bekommt `tool_name` und `input` und antwortet `{"behavior": "allow"}` oder `{"behavior": "deny", "message": "…"}`.
@@ -1236,6 +1257,7 @@ Wo Claude Code eine Option hat, heißt sie in `brain` genauso; dazu kommen eigen
 | `--output-format text\|json\|stream-json` | Form der Ausgabe (Standard `text`) |
 | `--input-format text\|stream-json` | Form der Eingabe auf stdin (Standard `text`) |
 | `--include-partial-messages` | bei `stream-json` auch die Antwort, während sie entsteht |
+| `--remote-questions` | bei `--input-format stream-json`: Freigaben und andere Fragen auf dem Strom stellen und die Antworten von dort lesen, siehe [Skripte und Automatisierung](#skripte-und-automatisierung) |
 | `--json-schema <schema>` | das Ergebnis zusätzlich als JSON nach diesem Schema |
 | `--max-turns <n>`, `--max-steps <n>` | höchstens so viele Runden aus Modellantwort und Tool-Aufruf pro Nachricht (Standard 50) |
 | `--verbose` | unter jedem Tool-Aufruf die ganze Ausgabe zeigen (wie die Einstellung `verbose`); außerdem nötig für `--output-format stream-json` (wie bei Claude Code) |

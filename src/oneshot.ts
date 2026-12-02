@@ -1,11 +1,12 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { createInterface } from 'node:readline';
 import type { TurnResult } from './agent.js';
 import type { Options } from './cli-options.js';
 import { ConfigError } from './config.js';
-import { HeadlessOutput, OUTPUT_FORMATS, readInputLine, type OutputFormat } from './headless.js';
+import { HeadlessOutput, OUTPUT_FORMATS, toBlocks, type OutputFormat } from './headless.js';
 import type { PastedImage } from './mentions.js';
+import { answerControl, controlResponse, type InputStream } from './remote.js';
+import { sessionControl } from './remote-session.js';
 import { permissionModeInForce } from './startup-settings.js';
 import type { SessionSetup } from './startup.js';
 import { expandSlash } from './slash.js';
@@ -36,6 +37,7 @@ export function readFormats(values: Options): Formats {
   if (input !== 'text' && input !== 'stream-json') throw new ConfigError('--input-format is text or stream-json.');
   if (input === 'stream-json' && output !== 'stream-json') throw new ConfigError('--input-format stream-json needs --output-format stream-json.');
   if (output === 'stream-json' && !values.verbose) throw new ConfigError('--output-format stream-json needs --verbose, as with Claude Code.');
+  if (values['remote-questions'] && input !== 'stream-json') throw new ConfigError('--remote-questions needs --input-format stream-json: the answers come on that stream.');
   return { output, input };
 }
 
@@ -58,7 +60,8 @@ export interface OneShotInput {
   prompt: string;
   piped: string;
   version: string;
-
+  /** The stream of messages (`--input-format stream-json`), read since the start; without it the prompt is one message. */
+  input?: InputStream;
 }
 
 /** The JSON schema of --json-schema: the text itself, or a file (relative to `cwd`) that holds it. */
@@ -82,12 +85,15 @@ async function settledOrLater(agent: SessionSetup['agent'], until: number, signa
 }
 
 /** Answers once and ends the session; returns the exit code: 0, 1 for a failure, 130 when it was stopped. */
-export async function runOneShot(session: SessionSetup, { formats, headless, prompt, piped, version }: OneShotInput): Promise<number> {
+export async function runOneShot(session: SessionSetup, { formats, headless, prompt, piped, version, input }: OneShotInput): Promise<number> {
   const { agent, approver, term, app, values, hub, skills, plugins, style, profile, mainAgent, tree, cwd } = session;
   const started = Date.now();
   const turn = new AbortController();
+  /** The work on the message being answered; a request of the program can stop it alone. */
+  let current = new AbortController();
   const stop = () => {
     turn.abort();
+    current.abort();
     term.cancelQuestion();
   };
   term.onInterrupt = stop;
@@ -108,17 +114,41 @@ export async function runOneShot(session: SessionSetup, { formats, headless, pro
     outputStyle: style?.name ?? 'default',
     version,
   });
+  /** Writes a control line to the output stream, beside the messages. */
+  const sendLine = (line: Record<string, unknown>) => void app.stdout.write(`${JSON.stringify(line)}\n`);
+  // A program that shows the conversation is given what an earlier one held, when it goes on with it.
+  if (term.remote && agent.messages.length) {
+    const messages = agent.messages.filter((message) => message.role !== 'system').map((message) => ({ role: message.role === 'assistant' ? 'assistant' : 'user', content: toBlocks(message) }));
+    sendLine({ type: 'system', subtype: 'history', session_id: agent.sessionId, messages });
+  }
+  let interrupted = false;
+  const target = sessionControl(session, {
+    interrupt: () => {
+      interrupted = true;
+      current.abort();
+      term.cancelQuestion();
+    },
+    signal: turn.signal,
+    findRecorder: app.findRecorder,
+  });
+  const control = (id: string, request: Record<string, unknown>) =>
+    answerControl(request, target).then(
+      (answer) => sendLine(controlResponse(id, { answer })),
+      (err: unknown) => sendLine(controlResponse(id, { error: messageOf(err) })),
+    );
   const finish = async () => {
     app.events.off('SIGINT', stop);
+    target.dispose();
     await session.finish('other');
   };
 
   /** Sends one message, as typed: "/skill words" and "/mcp__server__prompt words" work as in a session. */
   const sendOne = async (text: string, images: PastedImage[] = []): Promise<TurnResult> => {
-    const expanded = values['disable-slash-commands'] ? undefined : await expandSlash(text, { agent, hub }, turn.signal);
-    if (!expanded) return agent.send(text, turn.signal, { images });
+    const { signal } = current;
+    const expanded = values['disable-slash-commands'] ? undefined : await expandSlash(text, { agent, hub }, signal);
+    if (!expanded) return agent.send(text, signal, { images });
     if ('done' in expanded) return 'ok';
-    return agent.send(expanded.send, turn.signal, { images: [...images, ...(expanded.images ?? [])], grant: expanded.grant, skill: expanded.skill });
+    return agent.send(expanded.send, signal, { images: [...images, ...(expanded.images ?? [])], grant: expanded.grant, skill: expanded.skill });
   };
 
   let result: TurnResult = 'ok';
@@ -141,15 +171,20 @@ export async function runOneShot(session: SessionSetup, { formats, headless, pro
     });
   let since = mark();
   try {
-    if (formats.input === 'stream-json') {
-      // One user message per line; each is answered, with a result of its own, before the next is read.
-      for await (const line of createInterface({ input: app.stdin, crlfDelay: Infinity })) {
-        const message = readInputLine(line);
-        if (!message) continue;
+    if (input) {
+      // One user message per line; each is answered, with a result of its own, before the next is taken.
+      // Requests of the program and answers to questions are handled as they come, also meanwhile.
+      const stream = input;
+      stream.handleRequests((id, request) => void control(id, request));
+      for (let message = await stream.next(); message; message = await stream.next()) {
+        current = new AbortController();
+        interrupted = false;
         since = mark();
         result = await sendOne(message.text, message.images.map((image, i) => ({ label: `[Image #${i + 1}]`, image })));
         report(since, result);
-        if (result !== 'ok' || turn.signal.aborted) break;
+        if (turn.signal.aborted) break;
+        // A program that asks the questions keeps the conversation going after a failure, as after an interruption it asked for.
+        if (result !== 'ok' && !term.remote && !interrupted) break;
       }
     } else {
       // The first message of an agent counts only when nothing else was given.

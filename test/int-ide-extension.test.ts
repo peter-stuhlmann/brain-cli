@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { IdeLink } from '../src/ide.js';
 import * as vscodeModule from './support/vscode-module.js';
-import { extension, FakeEditor, raw, Range, textEditor, until, Uri, useIdeSandbox, type Bridge, type BridgeOptions } from './support/int-ide-fake-editor.js';
+import { EXTENSION_DIR, extension, FakeEditor, raw, Range, textEditor, until, Uri, useIdeSandbox, type Bridge, type BridgeOptions } from './support/int-ide-fake-editor.js';
 
 /** The extension at the edges: odd requests, an editor without some things, and the start and end of a window. */
 
@@ -16,7 +16,7 @@ function created(folders: string[] = [sandbox.work], options?: BridgeOptions):{ 
   return { fake, bridge: sandbox.adopt(extension.create(fake.api, options)) };
 }
 
-const context = (): { subscriptions: Array<{ dispose(): unknown }> } => ({ subscriptions: [] });
+const context = (): { subscriptions: Array<{ dispose(): unknown }>; extensionUri: Uri } => ({ subscriptions: [], extensionUri: Uri.file(EXTENSION_DIR) });
 
 /** Asks the extension what it says about itself. */
 async function status(bridge: Bridge): Promise<unknown> {
@@ -125,12 +125,14 @@ describe('the module VS Code loads', () => {
   it('starts the extension with the editor API, and ends it again', async () => {
     const subscriptions = context();
     await extension.activate(subscriptions);
-    expect(window.commands.size).toBe(4);
+    expect(window.commands.size).toBe(5);
+    expect(window.viewProviders.size).toBe(2);
     expect(subscriptions.subscriptions).toHaveLength(1);
     const [lock] = readdirLocks();
     expect(lock).toBeDefined();
     await extension.deactivate();
     expect(window.commands.size).toBe(0);
+    expect(window.viewProviders.size).toBe(0);
     expect(readdirLocks()).toEqual([]);
     // Once more is nothing.
     await extension.deactivate();

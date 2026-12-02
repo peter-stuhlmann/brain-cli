@@ -147,7 +147,7 @@ function config({ context, words, say }: CommandCall): void {
 }
 
 /** The models to choose from: those the endpoint lists, those of the profiles, and the one in use. */
-async function knownModels(profile: ResolvedProfile): Promise<string[]> {
+export async function knownModels(profile: ResolvedProfile): Promise<string[]> {
   const found = new Set<string>([profile.model]);
   if (profile.fallbackModel) found.add(profile.fallbackModel);
   for (const other of Object.values(loadConfig().profiles)) if (other.provider === profile.provider && other.baseURL === profile.baseURL) found.add(other.model);
@@ -165,17 +165,24 @@ async function knownModels(profile: ResolvedProfile): Promise<string[]> {
   return [...found].slice(0, 40);
 }
 
-/** Switches the model, asking the hooks first and telling them afterwards. */
-async function switchModel({ agent, term }: ReplContext, next: ResolvedProfile, signal: AbortSignal): Promise<void> {
+/**
+ * Switches the model, asking the hooks first and telling them afterwards. Gives the reason of a
+ * hook that keeps the model as it is; undefined once the model is switched.
+ */
+export async function switchModel(agent: ReplContext['agent'], next: ResolvedProfile, signal: AbortSignal): Promise<string | undefined> {
   const from = agent.profile.model;
   const asked = await agent.hook('PreModelSwitch', { from_model: from, to_model: next.model }, signal);
-  if (asked.blocked) {
-    term.log(`  ${pc.yellow(`A hook keeps the model as it is: ${asked.reason}`)}`);
-    return;
-  }
+  if (asked.blocked) return asked.reason;
   agent.setProfile(next);
   const told = await agent.hook('PostModelSwitch', { from_model: from, to_model: next.model }, signal);
   if (told.output) agent.note(`Output of the user's hook after the switch of the model:\n${told.output}`);
+  return undefined;
+}
+
+/** Switches the model for /model and /profile; a hook that keeps it says why. */
+async function switchModelSaying({ agent, term }: ReplContext, next: ResolvedProfile, signal: AbortSignal): Promise<void> {
+  const kept = await switchModel(agent, next, signal);
+  if (kept !== undefined) term.log(`  ${pc.yellow(`A hook keeps the model as it is: ${kept}`)}`);
 }
 
 /** /model: the name given, or one chosen from those the endpoint and the profiles know. */
@@ -196,7 +203,7 @@ async function model({ context, arg, signal, say }: CommandCall): Promise<Comman
     if (picked === OTHER_MODEL) return finishTyping(say, '/model', 'its name');
     name = picked;
   }
-  if (name !== agent.profile.model) await switchModel(context, { ...agent.profile, model: name }, signal);
+  if (name !== agent.profile.model) await switchModelSaying(context, { ...agent.profile, model: name }, signal);
   say(describeProfile(agent.profile));
 }
 
@@ -216,7 +223,7 @@ async function profile({ context, arg, signal, say }: CommandCall): Promise<void
   }
   try {
     // Ignore BRAIN_* overrides here: the user asked for exactly this profile.
-    await switchModel(context, resolveProfile(saved, { profile: arg }, {}), signal);
+    await switchModelSaying(context, resolveProfile(saved, { profile: arg }, {}), signal);
   } catch (err) {
     say(pc.yellow(messageOf(err)));
     return;

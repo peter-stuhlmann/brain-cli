@@ -1,5 +1,6 @@
 import kotlinx.kover.gradle.plugin.dsl.CoverageUnit
 import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
+import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 
@@ -38,6 +39,10 @@ kotlin {
         apiVersion.set(KotlinVersion.KOTLIN_1_9)
         languageVersion.set(KotlinVersion.KOTLIN_2_0)
         freeCompilerArgs.add("-Xsuppress-version-warnings")
+        // Interface methods with a body stay in the interface. Otherwise a class that implements one of the
+        // platform's interfaces, as the tool window factory does, gets copies of its internal methods,
+        // and the Plugin Verifier counts those as uses of internal API.
+        jvmDefault.set(JvmDefaultMode.NO_COMPATIBILITY)
     }
 }
 

@@ -1,0 +1,15 @@
+{
+  // The page of the chat window: it runs in the webview, a browser, as ES modules that load one
+  // another from out/web/webview/. It sees no Node and no `vscode` module, only the page.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ES2022",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "outDir": "out/web",
+    "rootDir": "src",
+    "types": []
+  },
+  "include": ["src/webview", "src/protocol.ts", "src/values.ts"]
+}

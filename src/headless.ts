@@ -187,14 +187,21 @@ export function readInputLine(line: string): InputMessage | undefined {
   const trimmed = line.trim();
   if (!trimmed) return undefined;
   if (!trimmed.startsWith('{')) return { text: trimmed, images: [] };
-  let parsed: unknown;
+  return inputMessageOf(parseInputObject(trimmed));
+}
+
+/** A line of the input stream that starts with "{", as the object it is; throws InputStreamError when it is no JSON. */
+export function parseInputObject(trimmed: string): Record<string, unknown> {
   try {
-    parsed = JSON.parse(trimmed);
+    // A line that starts with "{" and is JSON is an object.
+    return JSON.parse(trimmed) as Record<string, unknown>;
   } catch {
     throw new InputStreamError(`The input stream has a line that is not JSON: ${trimmed.slice(0, 80)}`);
   }
-  // A line that starts with "{" and is JSON is an object.
-  const record = parsed as Record<string, unknown>;
+}
+
+/** The user message an object of the input stream holds; undefined for a line of another kind. */
+export function inputMessageOf(record: Record<string, unknown>): InputMessage | undefined {
   if (record.type && record.type !== 'user') return undefined;
   const content = isRecord(record.message) ? record.message.content : undefined;
   if (typeof content === 'string') return { text: content, images: [] };

@@ -3,6 +3,7 @@
 node_modules/**
 src/**
 tsconfig.json
+tsconfig.webview.json
 **/*.vsix
 **/*.map
 **/*.test.*

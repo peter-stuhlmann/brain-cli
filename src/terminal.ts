@@ -42,12 +42,28 @@ import { multipleChoiceMenu, singleChoiceMenu, type Choice, type Menu } from './
 import { PagerView } from './pager.js';
 import { columnsOf, rowsOf, type TerminalIO } from './terminal-io.js';
 import { TerminalScreen } from './terminal-screen.js';
-import { truncate, width } from './text.js';
+import { printable, truncate, width } from './text.js';
 import { pc, theme } from './theme.js';
 import { VimInput } from './vim-input.js';
 import type { VimMode } from './vim.js';
 
 export type { UiAction } from './chat-keys.js';
+
+/**
+ * Someone who answers the questions of the session in place of the keyboard: a program at the
+ * other end of the JSON stream, such as the chat window of the editor (see remote.ts).
+ */
+export interface RemoteQuestions {
+  /**
+   * Offers choices; resolves with the indexes picked (one, unless `multi`), or null when not
+   * answered. `context` is what was shown since the last question, such as the command to run.
+   */
+  choose(title: string, choices: Array<{ label: string; hint?: string }>, options: { initial: number; multi: boolean; context: string }): Promise<number[] | null>;
+  /** Asks for a line of text; null when not answered. */
+  question(prompt: string, context: string): Promise<string | null>;
+  /** Withdraws the questions that wait; false when none did. */
+  cancel(): boolean;
+}
 
 /** A question that waits for its answer. */
 interface Pending {
@@ -65,6 +81,8 @@ const MAX_DRAFT_LINES = 50;
 const TYPING_MS = 3000;
 /** How long Enter and Space wait in such a menu. */
 const TYPING_GRACE_MS = 800;
+/** At most this many lines logged before a question go with it to the remote end. */
+const REMOTE_CONTEXT_LINES = 60;
 /** Where nothing can stop the program on Ctrl+Z (no shell with job control is in charge), it goes on by itself after this. */
 const RESUME_UNASKED_MS = 100;
 
@@ -76,8 +94,12 @@ const RESUME_UNASKED_MS = 100;
  * terminal is used. Tests pass streams of their own (see test/support/ui-tty.ts).
  */
 export class Terminal extends TerminalScreen {
-  /** True when a human can be asked questions. */
-  readonly interactive: boolean;
+  /** True when the keyboard and the screen are a terminal. */
+  private readonly tty: boolean;
+  /** Answers the questions in place of the keyboard; see `RemoteQuestions`. */
+  remote?: RemoteQuestions;
+  /** What was logged since the last question to the remote end, without colours: it goes with the question. */
+  private told: string[] = [];
   /** Called when the user presses Ctrl+C. */
   onInterrupt?: () => void;
   /** Called when the user presses Esc at the input line, or while the input is locked. */
@@ -137,7 +159,24 @@ export class Terminal extends TerminalScreen {
 
   constructor(io?: TerminalIO) {
     super(io);
-    this.interactive = Boolean(this.io.stdin.isTTY && this.io.stderr.isTTY);
+    this.tty = Boolean(this.io.stdin.isTTY && this.io.stderr.isTTY);
+  }
+
+  override log(text = ''): void {
+    if (this.remote) this.told = [...this.told, printable(text).replace(/\x1b\[[0-9;:]*m/g, '')].slice(-REMOTE_CONTEXT_LINES);
+    super.log(text);
+  }
+
+  /** What was logged since the last question, and from now on nothing. */
+  private takeTold(): string {
+    const told = this.told.join('\n').trim();
+    this.told = [];
+    return told;
+  }
+
+  /** True when a human can be asked questions: at the terminal, or at the other end of the stream. */
+  get interactive(): boolean {
+    return this.tty || this.remote !== undefined;
   }
 
   /** Vim keys in the input line. Switching them on starts in insert mode. */
@@ -159,7 +198,7 @@ export class Terminal extends TerminalScreen {
    * across sessions (arrow up); leave it out where secrets are typed.
    */
   open(historyFile?: string): void {
-    if (!this.interactive || this.rl) return;
+    if (!this.tty || this.rl) return;
     const { stdin } = this.io;
     // The keyboard is read here and passed through the paste filter before the line editor sees it.
     const keys = new PassThrough();
@@ -354,7 +393,7 @@ export class Terminal extends TerminalScreen {
    * arrives meanwhile is printed afterwards. Without a terminal the lines are just printed.
    */
   async page(title: string, lines: string[], options: { start?: 'top' | 'end' } = {}): Promise<void> {
-    if (!this.interactive || !this.keys) return this.log(lines.join('\n'));
+    if (!this.tty || !this.keys) return this.log(lines.join('\n'));
     if (this.menu) return this.afterMenu(() => this.page(title, lines, options), false);
     const out = this.screen;
     const view = new PagerView(
@@ -410,7 +449,7 @@ export class Terminal extends TerminalScreen {
   async openInEditor(file: string): Promise<boolean> {
     const command = editorCommand(this.io.env);
     if (!command) return false;
-    if (!this.interactive) return this.io.runEditor(command, file);
+    if (!this.tty) return this.io.runEditor(command, file);
     if (this.menu) return this.afterMenu(() => this.openInEditor(file), false);
     this.enterMenu();
     this.releaseKeyboard();
@@ -510,6 +549,7 @@ export class Terminal extends TerminalScreen {
 
   /** Asks a plain question. Resolves with null on Ctrl+D, a cancelled prompt or when nobody can answer. */
   question(prompt: string): Promise<string | null> {
+    if (this.remote) return this.remote.question(prompt.trim(), this.takeTold());
     this.pager?.close(); // an answer is wanted: the view makes room
     this.stopSpinner();
     this.endLine();
@@ -598,6 +638,7 @@ export class Terminal extends TerminalScreen {
    * Resolves with the chosen value, or null when cancelled (Esc, Ctrl+C) or when nobody can answer.
    */
   select<T>(title: string, choices: Choice<T>[], initial = 0, indent = ''): Promise<T | null> {
+    if (this.remote) return this.askRemote(this.remote, title, choices, initial, false).then((picked) => picked?.[0] ?? null);
     if (this.menu) return this.afterMenu(() => this.select(title, choices, initial, indent));
     this.stopSpinner();
     this.endLine();
@@ -613,6 +654,7 @@ export class Terminal extends TerminalScreen {
    * cancelled (Esc, Ctrl+C) or when nobody can answer.
    */
   multiSelect<T>(title: string, choices: Choice<T>[], indent = ''): Promise<T[] | null> {
+    if (this.remote) return this.askRemote(this.remote, title, choices, 0, true);
     if (this.menu) return this.afterMenu(() => this.multiSelect(title, choices, indent));
     this.stopSpinner();
     this.endLine();
@@ -700,8 +742,18 @@ export class Terminal extends TerminalScreen {
     });
   }
 
+  /** Puts choices to the remote end and gives back the values of those picked; indexes it does not know are left out. */
+  private async askRemote<T>(remote: RemoteQuestions, title: string, choices: Choice<T>[], initial: number, multi: boolean): Promise<T[] | null> {
+    const picked = await remote.choose(title, choices.map(({ label, hint }) => ({ label, ...(hint === undefined ? {} : { hint }) })), { initial, multi, context: this.takeTold() });
+    return picked && picked.flatMap((index) => {
+      const choice = choices[index];
+      return choice ? [choice.value] : [];
+    });
+  }
+
   /** Cancels a pending question (it resolves with null). Returns false if none was pending. */
   cancelQuestion(): boolean {
+    if (this.remote) return this.remote.cancel();
     if (!this.pending) return false;
     if (this.field) this.chatKeys.endSearch(this.field, false); // the line editor ends the line it holds, so that line has to be the one on the screen
     const typed = this.pending.editor.line;

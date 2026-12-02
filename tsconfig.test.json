@@ -3,7 +3,7 @@
   "compilerOptions": {
     "noEmit": true,
     "rootDir": ".",
-    "lib": ["ES2023"],
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "types": ["node", "vscode"]
   },
   "include": ["src", "test", "vscode-extension/src", "vitest.config.ts"]

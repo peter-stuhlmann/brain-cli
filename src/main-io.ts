@@ -1,6 +1,7 @@
 import { homedir } from 'node:os';
 import { loadPolicy, type Policy } from './policy.js';
 import { detectSandbox, type SandboxKind } from './sandbox.js';
+import { findRecorder, type RecorderSpec } from './voice.js';
 import { columnsOf, resolveIO, type ResolvedIO, type TerminalIO } from './terminal-io.js';
 
 /**
@@ -21,6 +22,8 @@ export interface MainIO extends Partial<TerminalIO> {
   findSandbox?: () => SandboxFound;
   /** How long a one-shot run waits for sub-agents that work in the background. Default ten minutes. */
   backgroundWaitMs?: number;
+  /** The way to record from the microphone, for the chat window of the editor. Default `findRecorder(platform)`. */
+  findRecorder?: () => RecorderSpec | undefined;
 }
 
 /** How long a one-shot run waits for sub-agents that work in the background, by default. */
@@ -37,6 +40,7 @@ export interface AppIO extends ResolvedIO {
   loadPolicy: () => Policy | undefined;
   findSandbox: () => SandboxFound;
   backgroundWaitMs: number;
+  findRecorder: () => RecorderSpec | undefined;
   /** The width of the screen of the session. */
   columns: () => number;
 }
@@ -51,6 +55,7 @@ export function resolveMainIO(io: MainIO = {}): AppIO {
     loadPolicy: io.loadPolicy ?? (() => loadPolicy()),
     findSandbox: io.findSandbox ?? (() => detectSandbox(resolved.platform)),
     backgroundWaitMs: io.backgroundWaitMs ?? BACKGROUND_WAIT_MS,
+    findRecorder: io.findRecorder ?? (() => findRecorder(resolved.platform)),
     columns: () => columnsOf(resolved.stderr),
   };
 }

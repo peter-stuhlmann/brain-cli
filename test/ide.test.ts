@@ -950,12 +950,36 @@ describe('the manifest of the extension', () => {
     const contributed: string[] = manifest.contributes.commands.map((entry: { command: string }) => entry.command);
 
     expect([...contributed].sort()).toEqual([...fake.commands.keys()].sort());
-    expect(contributed).toEqual(['brain.start', 'brain.insertReference', 'brain.acceptDiff', 'brain.rejectDiff']);
+    expect(contributed).toEqual(['brain.start', 'brain.openChat', 'brain.insertReference', 'brain.acceptDiff', 'brain.rejectDiff']);
     for (const entry of manifest.contributes.commands) {
       expect(entry.title).toBeTruthy();
       expect(entry.category).toBe('brain');
     }
-    expect(manifest.contributes.commands.map((entry: { title: string }) => entry.title).slice(0, 2)).toEqual(['Start in terminal', 'Insert file reference']);
+    expect(manifest.contributes.commands.map((entry: { title: string }) => entry.title).slice(0, 3)).toEqual(['Start in terminal', 'Open chat in new tab', 'Insert file reference']);
+  });
+
+  it('puts an icon of its own into the activity bar and the secondary side bar, as Claude Code does, each a chat window', async () => {
+    const containers = [manifest.contributes.viewsContainers.activitybar[0], manifest.contributes.viewsContainers.secondarySidebar[0]];
+    const views = containers.map((container) => manifest.contributes.views[container.id][0]);
+    expect(views).toEqual([
+      { type: 'webview', id: 'brain.chat', name: 'Chat', icon: 'media/brain.svg' },
+      { type: 'webview', id: 'brain.chatSecondary', name: 'Chat', icon: 'media/brain.svg' },
+    ]);
+    for (const container of containers) {
+      expect(container.title).toBe('brain');
+      // VS Code draws the icon as a mask in the colour of the bar: an SVG of 24 by 24.
+      expect(readFileSync(join(EXTENSION_DIR, container.icon), 'utf8')).toMatch(/^<svg [^>]*width="24" height="24"/);
+    }
+    // The extension fills both views, and their title bar opens the chat in a tab; so does the brain above each editor.
+    const { fake } = await start();
+    expect([...fake.viewProviders.keys()]).toEqual(views.map((view) => view.id));
+    expect(manifest.contributes.menus['view/title']).toEqual([{ command: 'brain.openChat', when: 'view == brain.chat || view == brain.chatSecondary', group: 'navigation' }]);
+    expect(manifest.contributes.menus['editor/title']).toContainEqual({ command: 'brain.openChat', group: 'navigation@9' });
+    expect(manifest.contributes.commands[1]).toMatchObject({ command: 'brain.openChat', icon: 'media/brain.svg' });
+    // The styles and the icon go into the package, and so does the page's script (out/).
+    const ignored = readFileSync(join(EXTENSION_DIR, '.vscodeignore'), 'utf8');
+    expect(ignored).not.toMatch(/^(media|out)/m);
+    for (const file of ['media/chat.css', 'media/brain.svg']) expect(existsSync(join(EXTENSION_DIR, file))).toBe(true);
   });
 
   it('shows accept and reject only while a brain diff is open, on the diff and in the palette', async () => {
@@ -963,9 +987,10 @@ describe('the manifest of the extension', () => {
     const { menus, commands } = manifest.contributes;
     const decisions = ['brain.acceptDiff', 'brain.rejectDiff'];
 
-    expect(menus['editor/title'].map((entry: { command: string }) => entry.command)).toEqual(decisions);
+    // Beside them the title of every editor has the brain that opens a chat tab.
+    expect(menus['editor/title'].map((entry: { command: string }) => entry.command)).toEqual([...decisions, 'brain.openChat']);
     expect(menus.commandPalette.map((entry: { command: string }) => entry.command)).toEqual(decisions);
-    for (const entry of menus['editor/title']) {
+    for (const entry of menus['editor/title'].filter((item: { command: string }) => decisions.includes(item.command))) {
       expect(entry.when).toBe("brain.diffActive && isInDiffEditor && resourceScheme == 'brain-diff'");
       expect(entry.group).toMatch(/^navigation/);
     }

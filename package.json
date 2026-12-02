@@ -13,7 +13,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && tsc -p vscode-extension/tsconfig.json",
+    "build": "tsc -p tsconfig.json && tsc -p vscode-extension/tsconfig.json && tsc -p vscode-extension/tsconfig.webview.json",
     "package:vscode": "npm run build && cd vscode-extension && npx --yes @vscode/vsce@4.1.1 package --allow-missing-repository",
     "package:jetbrains": "node jetbrains-plugin/package.mjs",
     "dev": "tsc -p tsconfig.json --watch",
@@ -46,6 +46,7 @@
     "@types/vscode": "1.85.0",
     "@vitest/coverage-v8": "^5.1.1",
     "@xterm/headless": "^6.0.0",
+    "happy-dom": "^21.0.4",
     "typescript": "^7.0.2",
     "vitest": "^5.1.1"
   },

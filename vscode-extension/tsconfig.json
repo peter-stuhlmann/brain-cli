@@ -10,5 +10,7 @@
     "rootDir": "src",
     "types": ["node", "vscode"]
   },
-  "include": ["src"]
+  "include": ["src"],
+  // The page of the chat window is a browser script: tsconfig.webview.json builds it.
+  "exclude": ["src/webview"]
 }

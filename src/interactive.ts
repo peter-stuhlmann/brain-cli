@@ -4,6 +4,7 @@ import { MODE_LABEL } from './approval.js';
 import { configDir } from './config.js';
 import { describeCron } from './cron.js';
 import { loadPlugins } from './plugins.js';
+import { LOGO, LOGO_WIDTH } from './logo.js';
 import { runRepl } from './repl.js';
 import { describeEndpoint, recap } from './session-reports.js';
 import { loadSkills } from './skills.js';
@@ -72,6 +73,8 @@ function bannerRows(session: SessionSetup): Array<[string, string]> {
 function welcome(session: SessionSetup, version: string): void {
   const { term, policy, resume, agent, app } = session;
   for (const line of term.keybindingProblems) term.log(pc.yellow(`keybindings.json: ${line}`));
+  // The name in large letters, where it fits on a line; in a narrower terminal it would break apart.
+  if (app.columns() >= LOGO_WIDTH + 2) for (const line of LOGO) term.log(theme.accent(` ${line}`));
   term.banner(
     `${theme.accent(`${GLYPH.bullet} ${pc.bold('brain')}`)} ${pc.dim(`v${version}`)}`,
     bannerRows(session),

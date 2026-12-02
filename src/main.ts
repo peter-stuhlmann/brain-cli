@@ -12,6 +12,7 @@ import { SettingsError } from './settings.js';
 import { startSession, type SessionSetup } from './startup.js';
 import { isSubcommand, runSubcommand } from './subcommands.js';
 import { pc, Terminal } from './ui.js';
+import { openInputStream } from './remote.js';
 
 /**
  * The program: `brain [options] [prompt]` and its subcommands. `main` returns the exit code and
@@ -77,6 +78,8 @@ async function run(argv: string[], app: AppIO, term: Terminal): Promise<number> 
   if (headless) term.out = () => undefined;
   // Piped input is read first: afterwards the keyboard (if there is one) belongs to the prompts. A stream of messages is read as it comes.
   const piped = stdinPiped && formats.input === 'text' ? await readAll(app.stdin) : '';
+  // With --remote-questions the questions go to the program at the other end, from the setup of the session on.
+  const input = oneShot && formats.input === 'stream-json' ? openInputStream(app, term, Boolean(values['remote-questions'])) : undefined;
 
   const session = await startSession({ line, app, term, policy, oneShot, headless });
   if (!session) return 0;
@@ -84,7 +87,7 @@ async function run(argv: string[], app: AppIO, term: Terminal): Promise<number> 
     const code = await runSetup(session, values);
     if (code !== undefined) return code;
   }
-  if (oneShot) return runOneShot(session, { formats, headless, prompt: line.prompt, piped, version: version() });
+  if (oneShot) return runOneShot(session, { formats, headless, prompt: line.prompt, piped, version: version(), input });
   return runInteractive(session, line.prompt, version());
 }
 

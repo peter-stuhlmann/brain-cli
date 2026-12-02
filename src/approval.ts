@@ -325,6 +325,11 @@ export class Approver {
     this.yes = value && !this.noYes;
   }
 
+  /** False where an administrator switched off allowing everything without asking. */
+  get mayAllowEverything(): boolean {
+    return !this.noYes;
+  }
+
   /** The rules in force, for display. */
   get rules(): string[] {
     return [...this.allowed].sort();

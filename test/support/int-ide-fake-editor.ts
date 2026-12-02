@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect } from 'vitest';
 import { ideLockDir, IdeError, IdeLink, type IdeInfo } from '../../src/ide.js';
 import type { Bridge as ExtensionBridge, BridgeOptions } from '../../vscode-extension/src/bridge.js';
 import * as extension from '../../vscode-extension/src/extension.js';
-import { FakeEditor, type Range, type Tab, type TextEditor } from './fake-vscode.js';
+import { FakeEditor, Uri, type Range, type Tab, type TextEditor } from './fake-vscode.js';
 
 /**
  * The extension gets the editor's API handed in, so its real code runs in the tests
@@ -154,7 +154,7 @@ export function useIdeSandbox(): IdeSandbox {
     async start(folders = [work], options = { selectionSettleMs: 10, heartbeatMs: 20 }) {
       const fake = new FakeEditor(folders);
       const bridge = sandbox.adopt(extension.create(fake.api, options));
-      await bridge.activate({ subscriptions: [] });
+      await bridge.activate({ subscriptions: [], extensionUri: Uri.file(EXTENSION_DIR) });
       if (!bridge.lockFile) throw new Error('The extension wrote no lock file.');
       return { fake, bridge, info: sandbox.readLock(bridge.lockFile) };
     },

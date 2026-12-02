@@ -81,6 +81,8 @@ One-shot output:
       --output-format <format>     text (default) | json | stream-json
       --input-format <format>      text (default) | stream-json (one user message per line)
       --include-partial-messages   stream-json: also the answer as it arrives
+      --remote-questions           stream-json: put approvals and other questions on the stream
+                                   (control_request) and read the answers from the input stream
       --json-schema <schema>       give the result as JSON of this schema (structured_output)
       --max-turns <n>, --max-steps <n>
                                    maximum model/tool rounds per message (default 50)
@@ -149,6 +151,7 @@ const OPTIONS = {
   'output-format': { type: 'string' },
   'input-format': { type: 'string' },
   'include-partial-messages': { type: 'boolean' },
+  'remote-questions': { type: 'boolean' },
   'json-schema': { type: 'string' },
   'max-steps': { type: 'string' },
   'max-turns': { type: 'string' },

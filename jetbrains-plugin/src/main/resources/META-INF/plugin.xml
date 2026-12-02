@@ -6,6 +6,7 @@
     Connects the terminal agent <code>brain</code> to the IDE: the file and selection in front,
     the problems the IDE highlights in open files, and proposed changes as a diff to accept or reject.
     <ul>
+      <li>The tool window <b>brain</b> (its icon is in the tool window bar on the right) has buttons for both actions below.</li>
       <li><b>Start brain in Terminal</b> (Ctrl+Alt+Shift+B) opens a terminal tab and starts brain there.</li>
       <li><b>Insert File Reference</b> types <code>@path#L10-20</code> for the selection into the terminal.</li>
     </ul>
@@ -21,6 +22,8 @@
         <applicationConfigurable parentId="tools" id="brain.settings" displayName="brain"
                                  instance="brain.jetbrains.platform.BrainConfigurable"/>
         <notificationGroup id="brain" displayType="BALLOON"/>
+        <toolWindow id="brain" anchor="right" icon="/icons/brain.svg"
+                    factoryClass="brain.jetbrains.platform.BrainToolWindowFactory"/>
     </extensions>
 
     <extensions defaultExtensionNs="org.jetbrains.plugins.terminal">

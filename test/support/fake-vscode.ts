@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
 import type { DiagnosticLike } from '../../vscode-extension/src/editor-api.js';
+import type { FromView } from '../../vscode-extension/src/protocol.js';
 
 /**
  * A stand-in for VS Code: the part of its API the extension uses, with handles for a test
@@ -30,6 +31,14 @@ export class Uri {
   ) {}
   static file(path: string): Uri {
     return new Uri('file', path, '');
+  }
+  /** An address as text: "https://example.com/a" has the scheme https and the rest as its path. */
+  static parse(value: string): Uri {
+    const at = value.indexOf(':');
+    return new Uri(value.slice(0, at), value.slice(at + 1), '');
+  }
+  static joinPath(base: Uri, ...parts: string[]): Uri {
+    return new Uri(base.scheme, join(base.fsPath, ...parts), '');
   }
   /** A document that is not a file on disk, like the settings or an output panel. */
   static other(scheme: string, path: string, query = ''): Uri {
@@ -116,6 +125,52 @@ export function textEditor(uri: Uri, text: string, selection = new Range(0, 0, 0
 }
 
 type Disposable = { dispose(): void };
+
+/** The page of a webview: what the extension put there, and what went back and forth. */
+export class FakeWebview {
+  html = '';
+  options: { enableScripts?: boolean; localResourceRoots?: readonly Uri[] } = {};
+  readonly cspSource = 'vscode-resource:';
+  /** What the extension told the page. */
+  readonly posted: unknown[] = [];
+  /** Makes telling the page fail, as it does once the page is gone. */
+  gone = false;
+  private readonly received = new Emitter<FromView>();
+  readonly onDidReceiveMessage = this.received.event;
+  asWebviewUri(uri: Uri): Uri {
+    return Uri.other('vscode-webview', uri.fsPath);
+  }
+  async postMessage(message: unknown): Promise<boolean> {
+    if (this.gone) throw new Error('the webview is disposed');
+    this.posted.push(message);
+    return true;
+  }
+  /** The page tells the extension something. */
+  send(message: FromView): void {
+    this.received.fire(message);
+  }
+}
+
+/** A webview in the side bar or in a tab; `close` is the user closing it. */
+export class FakeWebviewHolder {
+  readonly webview = new FakeWebview();
+  readonly closed = new Emitter<void>();
+  readonly onDidDispose = this.closed.event;
+  iconPath: unknown;
+  revealed = 0;
+  constructor(
+    readonly kind: 'view' | 'panel',
+    readonly title = '',
+  ) {}
+  reveal(): void {
+    this.revealed += 1;
+  }
+  close(): void {
+    this.closed.fire();
+  }
+}
+
+type ViewProvider = { resolveWebviewView(view: FakeWebviewHolder): void };
 type Command = (...args: unknown[]) => unknown;
 type TabGroup = { tabs: Tab[]; activeTab: Tab | undefined };
 type Folder = { uri: Uri; name: string; index: number };
@@ -132,6 +187,7 @@ export interface FakeApi {
   TabInputText: typeof TabInputText;
   TabInputTextDiff: typeof TabInputTextDiff;
   DiagnosticSeverity: Record<string, number>;
+  ViewColumn: { Active: number };
   env: { appName: string };
   window: {
     activeTextEditor: TextEditor | undefined;
@@ -146,6 +202,9 @@ export interface FakeApi {
     createTerminal(options: { name: string; env?: Record<string, string> }): Terminal;
     showWarningMessage(message: string): Promise<void>;
     showInformationMessage(message: string): Promise<void>;
+    showOpenDialog(options: { canSelectMany: boolean; openLabel: string }): Promise<Uri[] | undefined>;
+    registerWebviewViewProvider(viewId: string, provider: ViewProvider, options: { webviewOptions: { retainContextWhenHidden: boolean } }): Disposable;
+    createWebviewPanel(viewType: string, title: string, column: number, options: { enableScripts?: boolean; retainContextWhenHidden?: boolean }): FakeWebviewHolder;
   };
   workspace: {
     workspaceFolders: Folder[] | undefined;
@@ -153,6 +212,7 @@ export interface FakeApi {
     registerTextDocumentContentProvider(scheme: string, provider: { provideTextDocumentContent(uri: Uri): string }): Disposable;
     openTextDocument(uri: Uri): Promise<TextEditor['document']>;
     getConfiguration(section: string): { get(key: string): unknown };
+    findFiles(include: string, exclude: string, maxResults: number): Promise<Uri[]>;
   };
   languages: {
     getDiagnostics(uri: Uri): DiagnosticLike[];
@@ -177,6 +237,20 @@ export class FakeEditor {
   readonly terminals: Terminal[] = [];
   readonly messages: string[] = [];
   readonly settings: Record<string, unknown> = {};
+  /** The providers of views in the side bar, by id, with the options they were registered with. */
+  readonly viewProviders = new Map<string, { provider: ViewProvider; options: unknown }>();
+  /** The webviews opened in tabs. */
+  readonly panels: FakeWebviewHolder[] = [];
+  /** The files `findFiles` knows, and the patterns it was asked for. */
+  files: string[] = [];
+  readonly fileSearches: Array<{ include: string; exclude: string; maxResults: number }> = [];
+  /** What was opened with the command "vscode.open". */
+  readonly opened: string[] = [];
+  /** What the dialog to open files gives: the files picked, or undefined when it is cancelled; and how it was asked. */
+  picked: string[] | undefined;
+  readonly openDialogs: Array<{ canSelectMany: boolean; openLabel: string }> = [];
+  /** The dialog to open files stays open until this is settled, and fails when it is rejected. */
+  dialogGate: Promise<void> | undefined;
   problems: FileProblems[] = [];
   /** How often the extension asked for a diff editor, and how often one opened. */
   diffRequests = 0;
@@ -196,6 +270,7 @@ export class FakeEditor {
       TabInputText,
       TabInputTextDiff,
       DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
+      ViewColumn: { Active: -1 },
       env: { appName: 'Fake Code' },
       window: {
         activeTextEditor: undefined,
@@ -217,6 +292,20 @@ export class FakeEditor {
         createTerminal: (options) => this.createTerminal(options),
         showWarningMessage: async (message) => this.say(message),
         showInformationMessage: async (message) => this.say(message),
+        showOpenDialog: async (options) => {
+          this.openDialogs.push(options);
+          await this.dialogGate;
+          return this.picked?.map((file) => Uri.file(file));
+        },
+        registerWebviewViewProvider: (viewId, provider, options) => {
+          this.viewProviders.set(viewId, { provider, options });
+          return { dispose: () => void this.viewProviders.delete(viewId) };
+        },
+        createWebviewPanel: (_viewType, title) => {
+          const panel = new FakeWebviewHolder('panel', title);
+          this.panels.push(panel);
+          return panel;
+        },
       },
       workspace: {
         workspaceFolders: folders.map((folder, index) => ({ uri: Uri.file(folder), name: basename(folder), index })),
@@ -227,6 +316,12 @@ export class FakeEditor {
         },
         openTextDocument: async (uri) => textEditor(uri, readFileSync(uri.fsPath, 'utf8')).document,
         getConfiguration: (section) => ({ get: (key) => this.settings[`${section}.${key}`] }),
+        findFiles: async (include, exclude, maxResults) => {
+          this.fileSearches.push({ include, exclude, maxResults });
+          // "**/*part*": the files whose name holds the part.
+          const part = include.slice('**/*'.length, -1);
+          return this.files.filter((file) => basename(file).includes(part)).slice(0, maxResults).map((file) => Uri.file(file));
+        },
       },
       languages: { getDiagnostics: this.diagnostics.bind(this) },
       commands: {
@@ -256,6 +351,10 @@ export class FakeEditor {
     if (name === 'setContext') {
       if (this.failing) throw new Error('the window is closing');
       this.context[String(args[0])] = args[1];
+      return undefined;
+    }
+    if (name === 'vscode.open') {
+      this.opened.push(String(args[0]));
       return undefined;
     }
     if (name === 'vscode.diff') {
@@ -339,6 +438,15 @@ export class FakeEditor {
     this.terminals.push(terminal);
     this.api.window.activeTerminal = terminal;
     return terminal;
+  }
+
+  /** The user opens the view `id` of the side bar: VS Code asks its provider to fill it. */
+  showView(id: string): FakeWebviewHolder {
+    const view = new FakeWebviewHolder('view');
+    const registered = this.viewProviders.get(id);
+    if (!registered) throw new Error(`No view "${id}" is registered.`);
+    registered.provider.resolveWebviewView(view);
+    return view;
   }
 
   closeTerminal(terminal: Terminal): void {

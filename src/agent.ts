@@ -214,6 +214,18 @@ export class Agent {
     return this.reports.length > 0;
   }
 
+  /** Tools switched off for now, such as the web by the chat window of the editor. */
+  readonly switchedOff = new Set<string>();
+
+  /** Switches tools off, or on again; one that is not offered for another reason (such as --disallowedTools) stays off. */
+  switchTools(names: string[], on: boolean): void {
+    for (const name of names) {
+      if (on) this.switchedOff.delete(name);
+      else this.switchedOff.add(name);
+    }
+    this.toolbox.refresh();
+  }
+
   /** False when the model of the conversation cannot read images, as `brain config` found out; then none is sent to it. */
   get seesImages(): boolean {
     return capabilitiesOf(this.profile).images !== false;

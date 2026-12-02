@@ -8,6 +8,7 @@ import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.DumbAware
+import com.intellij.openapi.project.Project
 
 /** An action of the plugin: there in every project window, and done by the bridge of that window. */
 abstract class BrainAction(private val run: (Bridge) -> Unit) : AnAction(), DumbAware {
@@ -19,13 +20,18 @@ abstract class BrainAction(private val run: (Bridge) -> Unit) : AnAction(), Dumb
 
     override fun actionPerformed(event: AnActionEvent) {
         val project = event.project ?: return
-        try {
-            run(project.service<BrainService>().bridge)
-        } catch (failed: Exception) {
-            NotificationGroupManager.getInstance().getNotificationGroup("brain")
-                .createNotification(failed.message ?: failed.toString(), NotificationType.WARNING)
-                .notify(project)
-        }
+        runOnBridge(project, run)
+    }
+}
+
+/** Has the bridge of the project's window do something; what goes wrong is shown as a notification. */
+fun runOnBridge(project: Project, run: (Bridge) -> Unit) {
+    try {
+        run(project.service<BrainService>().bridge)
+    } catch (failed: Exception) {
+        NotificationGroupManager.getInstance().getNotificationGroup("brain")
+            .createNotification(failed.message ?: failed.toString(), NotificationType.WARNING)
+            .notify(project)
     }
 }
 

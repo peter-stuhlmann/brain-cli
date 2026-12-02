@@ -4,6 +4,15 @@ Verbindet den Terminal-Agenten `brain` mit dem Editor. Die Erweiterung läuft in
 
 ## Was sie tut
 
+- **Chat-Fenster:** Wie bei Claude Code gibt es das Gehirn an drei Stellen: links in der Aktivitätsleiste, in der rechten Seitenleiste (Ctrl+Alt+B) und als Knopf oben rechts über jedem Editor, der den Chat als Tab öffnet. Jede dieser Stellen ist ein eigener Chat. Antworten erscheinen formatiert, während sie entstehen, und Werkzeugaufrufe als aufklappbare Karten. Freigaben und Fragen kommen als Knöpfe, mit dem Befehl oder der Änderung darüber. In der Eingabe schlägt `@` Dateien vor, `/` die Skills, und Ctrl+V fügt Bilder ein. Unter der Eingabe liegen:
+  - **„+“** für Dateien vom Rechner, Kontext (`@`) und das Web an/aus.
+  - **„/“** für die Skills.
+  - **Das Modell mit dem Effort.**
+  - **Das Mikrofon.**
+  - **Der Modus** (Klick oder Shift+Tab).
+  - **Die Markierung.**
+
+  Was das Modell nicht kann, etwa Bilder lesen oder Sprache aufschreiben, wird nicht angeboten. Oben liegen frühere Gespräche, ein neues Gespräch und „im Terminal öffnen“. *brain: Open chat in new tab* öffnet einen weiteren Chat als Editor-Tab.
 - **Datei und Auswahl:** brain weiß, welche Datei vorn liegt, welche Zeilen markiert sind und welche Dateien offen sind.
 - **Probleme:** brain kann die Fehler und Warnungen abfragen, die der Editor anzeigt.
 - **Änderungen als Diff:** Schlägt brain eine Änderung vor, öffnet sich die Diff-Ansicht des Editors. Mit ✓ (*brain: Accept change*) oder ✗ (*brain: Reject change*) oben rechts wird entschieden; den Tab zu schließen zählt als „geschlossen“. Die Erweiterung schreibt nie selbst in eine Datei, sie meldet brain nur die Entscheidung. Die rechte Seite des Diffs lässt sich nicht bearbeiten.
@@ -31,6 +40,9 @@ code --install-extension vscode-extension/brain-vscode-0.1.0.vsix
 - **Aufbau:**
   - `src/extension.ts` ist der Einstieg, den VS Code lädt.
   - `src/bridge.ts` enthält Server, Auswahl, Probleme, Diffs und Befehle.
+  - `src/chat-view.ts` und `src/chat-session.ts` sind das Chat-Fenster auf der Seite der Erweiterung: die Webviews und das `brain`, das für jedes läuft (`--input-format stream-json --output-format stream-json --remote-questions`). `src/protocol.ts` beschreibt die Nachrichten zwischen Seite und Erweiterung.
+  - `src/webview/` ist die Seite selbst: `chat.ts` (Gespräch und Eingabe), `popup.ts` (die Liste zum Auswählen über der Eingabe), `tools.ts` (die Karten der Werkzeugaufrufe), `question.ts` (die Karten der Fragen von brain), `microphone.ts` (die Spracheingabe), `markdown.ts`, `icons.ts` und `dom.ts`. Sie wird mit `tsconfig.webview.json` nach `out/web/` übersetzt, als Module für den Browser. Aussehen und Icon liegen in `media/`.
+  - `src/values.ts` brauchen Erweiterung und Seite beide: Hilfen für Werte, die von außen kommen.
   - `src/requests.ts` liest und beantwortet Anfragen.
   - `src/references.ts` bildet `@datei#L10-20`.
 - **Typen:** `src/editor-api.ts` beschreibt genau den Teil der VS-Code-API, den die Erweiterung nutzt. `extension.ts` übergibt das echte Modul `vscode`. Dabei prüft der Compiler gegen `@types/vscode` 1.85, dass es dazu passt.

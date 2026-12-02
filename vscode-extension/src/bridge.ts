@@ -4,6 +4,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
+import { ChatViews } from './chat-view.js';
+import { startBrain, type StartBrain } from './chat-session.js';
 import type { Disposable, DocumentLike, EditorApi, ExtensionContextLike, RangeLike, TabChangeLike, TabLike, TerminalLike, UriLike } from './editor-api.js';
 import { fileReference, lineRange } from './references.js';
 import {
@@ -65,6 +67,8 @@ export interface BridgeOptions {
   homeDir?: string;
   /** Instead of `process.platform`. */
   platform?: NodeJS.Platform;
+  /** Instead of starting brain as a process for the chat window. */
+  startBrain?: StartBrain;
 }
 
 /** The file in front, what is selected in it, and the open files. */
@@ -111,6 +115,9 @@ export class Bridge<Tab extends TabLike = TabLike, Doc extends DocumentLike = Do
   private readonly env: NodeJS.ProcessEnv;
   private readonly homeDir: string;
   private readonly platform: NodeJS.Platform;
+  private readonly startBrain: StartBrain;
+  /** The chat windows; there once the extension is active. */
+  chat: ChatViews | undefined;
   /** The secret every request must carry. It is new for every window and every start. */
   readonly token = randomBytes(32).toString('hex');
   port = 0;
@@ -150,6 +157,7 @@ export class Bridge<Tab extends TabLike = TabLike, Doc extends DocumentLike = Do
     this.env = options.env ?? process.env;
     this.homeDir = options.homeDir ?? homedir();
     this.platform = options.platform ?? process.platform;
+    this.startBrain = options.startBrain ?? startBrain;
   }
 
   // ---------------------------------------------------------------- start and stop
@@ -157,7 +165,21 @@ export class Bridge<Tab extends TabLike = TabLike, Doc extends DocumentLike = Do
   /** Registers the commands, starts the server and writes the lock file. */
   async activate(context: ExtensionContextLike): Promise<void> {
     const { commands, window, workspace } = this.vscode;
+    const chat = new ChatViews(this.vscode, context.extensionUri, {
+      port: () => this.port,
+      command: () => this.brainCommand(),
+      selectionLabel: () => this.selectionLabel(),
+      startTerminal: () => this.startInTerminal(),
+      configDir: configDir(this.env, this.homeDir),
+      env: this.env,
+      platform: this.platform,
+      start: this.startBrain,
+    });
+    this.chat = chat;
     this.disposables.push(
+      chat.register(),
+      { dispose: () => chat.dispose() },
+      commands.registerCommand('brain.openChat', () => void chat.openInTab()),
       commands.registerCommand('brain.start', () => this.startInTerminal()),
       commands.registerCommand('brain.insertReference', () => this.insertFileReference()),
       commands.registerCommand('brain.acceptDiff', (uri) => this.decideByCommand('accepted', uri)),
@@ -198,6 +220,7 @@ export class Bridge<Tab extends TabLike = TabLike, Doc extends DocumentLike = Do
     return new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(0, '127.0.0.1', () => {
+        // A server on a TCP port has an address with a port: Node gives a text only for a pipe or socket file.
         this.port = (server.address() as AddressInfo).port;
         resolve();
       });
@@ -339,6 +362,15 @@ export class Bridge<Tab extends TabLike = TabLike, Doc extends DocumentLike = Do
     this.published = selection;
     this.revision += 1;
     for (const wake of [...this.waiters]) wake(true);
+    this.chat?.selectionChanged();
+  }
+
+  /** The file in front and its selected lines, as the chat window shows them: "app.ts:10-20". */
+  private selectionLabel(): string | undefined {
+    const { file, startLine, endLine } = this.published;
+    if (!file) return undefined;
+    if (startLine === undefined) return basename(file);
+    return `${basename(file)}:${startLine === endLine ? startLine : `${startLine}-${endLine}`}`;
   }
 
   /** The selection as it is right now, with its revision. */

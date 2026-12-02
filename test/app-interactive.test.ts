@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { newSessionId, saveSession } from '../src/session.js';
+import { LOGO, LOGO_WIDTH } from '../src/logo.js';
 import { GLYPH } from '../src/ui.js';
 import { mcpServer, startTty, workspace, type TtyRun, type Workspace } from './support/app-kit.js';
 
@@ -27,6 +28,17 @@ const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd,
 const usage = { requests: 0, input: 0, cached: 0, cacheWrite: 0, output: 0 };
 
 describe('the banner', () => {
+  it('starts with the name in large letters where it fits on a line', async () => {
+    const wide = start([]);
+    expect(await ready(wide)).toContain(LOGO[4]);
+    await wide.exit();
+    const narrow = start([], { tty: { cols: LOGO_WIDTH, rows: 50 } });
+    const screen = await ready(narrow);
+    expect(screen).not.toContain(LOGO[4]!.slice(0, 20));
+    expect(screen).toContain('brain');
+    await narrow.exit();
+  });
+
   it('shows the model, the folder and what the session has', async () => {
     const server = mcpServer(ws);
     ws.writeConfig({
@@ -505,7 +517,7 @@ describe('more of the session', () => {
     const { extension, FakeEditor, Range, textEditor, Uri } = await import('./support/int-ide-fake-editor.js');
     const fake = new FakeEditor([ws.dir]);
     const bridge = extension.create(fake.api, { env: { BRAIN_CONFIG_DIR: ws.configDir }, selectionSettleMs: 10, heartbeatMs: 20 });
-    await bridge.activate({ subscriptions: [] });
+    await bridge.activate({ subscriptions: [], extensionUri: Uri.file(ws.dir) });
     try {
       const file = ws.write('src/code.ts', 'const a = 1;\nconst b = 2;\n');
       fake.front(textEditor(Uri.file(file), 'const a = 1;\nconst b = 2;\n'));
