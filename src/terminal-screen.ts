@@ -346,13 +346,16 @@ export abstract class TerminalScreen {
     });
   }
 
-  /** Prints what the user entered into the transcript, as a full-width bar. */
+  /**
+   * Prints a message into the transcript, as a full-width bar. Not every message was typed: a
+   * scheduled prompt the model wrote, or the last message of a conversation that goes on, is shown, not obeyed.
+   */
   userMessage(text: string): void {
     if (this.later(() => this.userMessage(text))) return;
     this.batch(() => {
       this.section();
       const inner = Math.max(10, columnsOf(this.screen) - 5);
-      const rows = text
+      const rows = showable(text)
         .replace(/\t/g, '  ')
         .split('\n')
         .flatMap((line) => wrapPlain(line, inner));

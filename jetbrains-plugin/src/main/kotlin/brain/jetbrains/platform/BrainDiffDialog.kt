@@ -5,6 +5,7 @@ import brain.jetbrains.core.Outcome
 import com.intellij.diff.DiffContentFactory
 import com.intellij.diff.DiffManager
 import com.intellij.diff.requests.SimpleDiffRequest
+import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
@@ -18,7 +19,10 @@ import javax.swing.JComponent
 
 /**
  * A proposed change of brain in the IDE's diff view: the file as the IDE has it on the
- * left (nothing for a new file), the proposed content on the right, which cannot be edited.
+ * left (nothing for a new file), the proposed content on the right. Neither side can be
+ * edited: the left is a copy, since what is typed there would change the file behind brain's
+ * back, and the right is what brain gets back as it proposed it. No button is the default:
+ * Enter in the diff view accepts nothing.
  *
  * It is a window of its own that does not block the IDE, so that its end is known for
  * sure: "Accept" and "Reject" report their outcome, closing the window in any other way
@@ -39,9 +43,16 @@ class BrainDiffDialog(
     init {
         title = diff.title
         setOKButtonText("Accept")
+        okAction.putValue(DEFAULT_ACTION, null)
         val contents = DiffContentFactory.getInstance()
         val fileType = FileTypeManager.getInstance().getFileTypeByFileName(diff.file)
-        val left = if (original != null) contents.create(project, original) else contents.createEmpty()
+        val document = original?.let { FileDocumentManager.getInstance().getDocument(it) }
+        val left = when {
+            original == null -> contents.createEmpty()
+            // A file that is no text is shown as the IDE can; nothing can be typed into it.
+            document == null -> contents.create(project, original)
+            else -> contents.create(project, document.text, original.fileType).also { it.document.setReadOnly(true) }
+        }
         // IDE documents know only "\n"; the content brain gets back is the one it proposed, unchanged.
         val right = contents.create(project, StringUtil.convertLineSeparators(diff.proposed), fileType)
         right.document.setReadOnly(true)

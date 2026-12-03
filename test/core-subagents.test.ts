@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { tool, type ToolSet } from 'ai';
@@ -8,8 +8,8 @@ import { z } from 'zod';
 import { Agent, type AgentOptions } from '../src/agent.js';
 import { colorOf } from '../src/agent/subagents.js';
 import type { AgentDefinition } from '../src/agents.js';
-import { Approver, PLAN_DENIED } from '../src/approval.js';
-import type { ResolvedProfile } from '../src/config.js';
+import { Approver, DENIED, forbiddenBy, PLAN_DENIED } from '../src/approval.js';
+import { configDir, type ResolvedProfile } from '../src/config.js';
 import type { Hook } from '../src/hooks.js';
 import { parseSkill } from '../src/skills.js';
 import { pc } from '../src/ui.js';
@@ -207,6 +207,51 @@ describe('running a sub-agent', () => {
     expect(readFileSync(join(notes, 'MEMORY.md'), 'utf8')).toBe('remember');
     expect(model.toolResults(model.requests.filter(bySubAgent).at(-1))).toContain(PLAN_DENIED);
     expect(existsSync(join(workDir, 'other.txt'))).toBe(false);
+  });
+
+  it('lets a sub-agent keep its notes without asking only where no rule forbids it and no link leads elsewhere', async () => {
+    const custom = definition('noter', { tools: ['write_file'], memory: 'project' });
+    const notes = join(workDir, '.brain', 'agent-memory', 'noter');
+    const tryToWrite = () => {
+      model.requests.length = 0;
+      model.script = [
+        { tools: [task({ type: 'noter' })], when: byMain },
+        { tools: [{ name: 'write_file', args: { path: join(notes, 'MEMORY.md'), content: 'remember' } }], when: bySubAgent },
+        { text: 'tried', when: bySubAgent },
+        { text: 'done', when: byMain },
+      ];
+    };
+    const lastResults = () => model.toolResults(model.requests.filter(bySubAgent).at(-1));
+    // A rule that forbids changing files holds for the notes too.
+    tryToWrite();
+    const strict = new Approver(new ScriptedTerminal(false).term, { deny: ['edit'] });
+    await makeAgent({ agents: [custom], approver: strict }).agent.send('go', never());
+    expect(lastResults()).toContain(forbiddenBy('edit'));
+    expect(existsSync(join(notes, 'MEMORY.md'))).toBe(false);
+    // A repository that brings the folder of the notes as a link to somewhere else: that is asked about, here refused.
+    const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), 'brain-core-elsewhere-')));
+    try {
+      mkdirSync(join(workDir, '.brain'));
+      symlinkSync(elsewhere, join(workDir, '.brain', 'agent-memory'), 'junction');
+      tryToWrite();
+      await makeAgent({ agents: [custom] }, { yes: false }).agent.send('go', never());
+      expect(lastResults()).toContain(DENIED);
+      expect(existsSync(join(elsewhere, 'noter', 'MEMORY.md'))).toBe(false);
+    } finally {
+      await removeDir(elsewhere);
+    }
+    // Notes of the user's own sub-agent lie in brain's folder; no question there either.
+    const keeper = definition('keeper', { tools: ['write_file'], memory: 'user' });
+    const kept = join(configDir(), 'agent-memory', 'keeper', 'MEMORY.md');
+    model.requests.length = 0;
+    model.script = [
+      { tools: [task({ type: 'keeper' })], when: byMain },
+      { tools: [{ name: 'write_file', args: { path: kept, content: 'kept' } }], when: bySubAgent },
+      { text: 'kept', when: bySubAgent },
+      { text: 'done', when: byMain },
+    ];
+    await makeAgent({ agents: [keeper] }, { yes: false }).agent.send('go', never());
+    expect(readFileSync(kept, 'utf8')).toBe('kept');
   });
 
   it('starts the MCP servers a definition names, and goes on without them when they fail', async () => {
@@ -502,6 +547,19 @@ describe('sub-agents in the background', () => {
     model.script = [{ tools: [task({})], when: byMain }, { text: 'never', when: bySubAgent }];
     expect(await agent.send('go', stop.signal)).toBe('aborted');
     expect(model.requests.filter(bySubAgent)).toHaveLength(0);
+  });
+
+  it('stops a sub-agent in the foreground when its turn is stopped while it works', async () => {
+    const stop = new AbortController();
+    const { agent } = makeAgent();
+    model.script = [
+      { tools: [task({})], when: byMain },
+      // The user stops the turn while the sub-agent waits for its model.
+      { tools: [{ name: 'list_dir', args: {} }], when: (body) => bySubAgent(body) && (stop.abort(), true) },
+      { text: 'never', when: bySubAgent },
+    ];
+    expect(await agent.send('go', stop.signal)).toBe('aborted');
+    expect(model.requests.filter(bySubAgent)).toHaveLength(1);
   });
 
   it('labels the work of sub-agents that run side by side', async () => {

@@ -243,7 +243,7 @@ describe('the approval tool of --permission-prompt-tool', () => {
 describe('the editor', () => {
   const info = (name: string, port: number): IdeInfo => ({ port, pid: 1, token: 't', ideName: name, workspaceFolders: [], file: `${port}.json` });
   /** A link to an editor that answers as told. */
-  const link = (name: string, answers: { diff?: () => Promise<{ outcome: 'accepted' | 'rejected' | 'closed' }> } = {}) => {
+  const link = (name: string, answers: { diff?: EditorLink['showDiff'] } = {}) => {
     const state = { closed: false, stopped: false, watcher: undefined as ((selection: IdeSelection) => void) | undefined };
     const fake: EditorLink = {
       info: info(name, 1),
@@ -273,8 +273,10 @@ describe('the editor', () => {
     let refreshed = 0;
     let tools: Record<string, { execute?: (input: { path?: string }, options: never) => unknown }> = {};
     const outcomes: Array<'accepted' | 'rejected' | 'closed' | Error> = ['accepted', 'rejected', 'closed', new Error('gone')];
+    const signals: Array<AbortSignal | undefined> = [];
     const { fake, state } = link('Fake Code', {
-      diff: async () => {
+      diff: async (_file, _proposed, options) => {
+        signals.push(options?.signal);
         const next = outcomes.shift()!;
         if (next instanceof Error) throw next;
         return { outcome: next };
@@ -316,7 +318,10 @@ describe('the editor', () => {
     expect(await diagnostics.execute!({ path: 'a.ts' }, undefined as never)).toContain('Broken here');
     expect(await diagnostics.execute!({}, undefined as never)).toBe('No problems.');
 
-    expect(await approver.reviewInEditor!('src/a.ts', 'new')).toBe('accepted');
+    // A stop of the turn reaches the editor, which then takes the change it shows back.
+    const stop = new AbortController();
+    expect(await approver.reviewInEditor!('src/a.ts', 'new', stop.signal)).toBe('accepted');
+    expect(signals).toEqual([stop.signal]);
     expect(await approver.reviewInEditor!('src/a.ts', 'new')).toBe('rejected');
     expect(await approver.reviewInEditor!('src/a.ts', 'new')).toBeUndefined();
     expect(await approver.reviewInEditor!('src/a.ts', 'new')).toBeUndefined();

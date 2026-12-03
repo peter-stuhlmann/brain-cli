@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { FromView, ToView } from '../vscode-extension/src/protocol.js';
 import { ago, Chat, startChat } from '../vscode-extension/src/webview/chat.js';
 import { toolDetail, toolInput } from '../vscode-extension/src/webview/tools.js';
@@ -110,12 +110,17 @@ describe('the stream', () => {
   });
 
   it('shows an answer as it arrives, and then as it is', () => {
+    vi.useFakeTimers();
     line({ type: 'stream_event', event: { delta: { type: 'thinking_delta', thinking: 'Hmm' } } });
     line({ type: 'stream_event', event: { delta: { type: 'thinking_delta', thinking: '…' } } });
+    // The pieces that come together are drawn together, a moment later.
+    expect($('.thinking .body').textContent).toBe('');
+    vi.advanceTimersByTime(50);
+    expect($('.thinking .body').textContent).toBe('Hmm…');
     line({ type: 'stream_event', event: { delta: { type: 'text_delta', text: 'Hel' } } });
     line({ type: 'stream_event', event: { delta: { type: 'text_delta', text: 'lo **you**' } } });
-    expect($('.thinking .body').textContent).toBe('Hmm…');
-    expect($('.message.assistant').innerHTML).toBe('<p>Hel</p>'.replace('Hel', 'Hello <strong>you</strong>'));
+    vi.advanceTimersByTime(50);
+    expect($('.message.assistant').innerHTML).toBe('<p>Hello <strong>you</strong></p>');
     assistant({ type: 'thinking', thinking: 'Hmm… done' }, { type: 'text', text: 'Hello *there*' });
     // The whole message takes the place of what streamed of it.
     expect(texts('.thinking .body')).toEqual(['Hmm… done']);
@@ -137,6 +142,35 @@ describe('the stream', () => {
     delta({ type: 'text_delta', text: 'second part' });
     assistant({ type: 'thinking', thinking: 'First thought.' }, { type: 'text', text: 'First part.' }, { type: 'thinking', thinking: 'Second thought.' }, { type: 'text', text: 'Second part.' });
     expect([...chat.log.children].map((element) => element.textContent)).toEqual(['ThinkingFirst thought.', 'First part.', 'ThinkingSecond thought.', 'Second part.']);
+  });
+
+  it('draws a long answer that streams in tiny pieces a few times, not once per piece', () => {
+    vi.useFakeTimers();
+    // How often the answer is drawn: each time its markup is set anew.
+    const drawn = vi.spyOn(Element.prototype, 'innerHTML', 'set');
+    onTestFinished(() => drawn.mockRestore());
+    line({ type: 'stream_event', event: { delta: { type: 'text_delta', text: '' } } });
+    const block = $('.message.assistant');
+    // 30,000 characters in pieces of four, and the time it takes them to come.
+    for (let i = 0; i < 30_000 / 4; i++) {
+      line({ type: 'stream_event', event: { delta: { type: 'text_delta', text: 'abcd' } } });
+      if (i % 1000 === 999) vi.advanceTimersByTime(50);
+    }
+    vi.advanceTimersByTime(50);
+    expect(drawn.mock.contexts.filter((element) => element === block)).toHaveLength(8);
+    expect(block.textContent).toHaveLength(30_000);
+  });
+
+  it('draws what streamed so far when the turn ends or a tool is called before the whole message came', () => {
+    vi.useFakeTimers();
+    line({ type: 'stream_event', event: { delta: { type: 'text_delta', text: 'Let me look' } } });
+    assistant({ type: 'tool_use', id: 't0', name: 'read_file', input: { path: 'a.ts' } });
+    expect(texts('.message.assistant')).toEqual(['Let me look']);
+    line({ type: 'stream_event', event: { delta: { type: 'text_delta', text: 'Half an ans' } } });
+    line({ type: 'result', subtype: 'error_during_execution', interrupted: true });
+    expect(texts('.message.assistant')).toEqual(['Let me look', 'Half an ans']);
+    // No draw is left waiting for a block that is over.
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('shows tool calls as cards, with what they did once their results come', () => {
@@ -216,6 +250,32 @@ describe('the stream', () => {
     expect(chat.working.isConnected).toBe(false);
   });
 
+  it('tells a stop from a failure as brain marks it, also when the Esc came as one message ended and stopped the next', () => {
+    for (const text of ['one', 'two', 'three']) {
+      chat.input.value = text;
+      chat.submit();
+    }
+    chat.stopButton.click();
+    // The first message was done before the stop reached brain; the second one it stopped.
+    line({ type: 'result', subtype: 'success', interrupted: false });
+    line({ type: 'result', subtype: 'error_during_execution', interrupted: true });
+    // A failure after a stop is a failure, as brain says.
+    chat.stopButton.click();
+    line({ type: 'result', subtype: 'error_during_execution', interrupted: false, errors: ['The model said no.'] });
+    expect(texts('.note')).toEqual(['Stopped.', 'The model said no.']);
+  });
+
+  it('shows the work a page that loaded again was told brain is doing', () => {
+    say({ type: 'busy', count: 2 });
+    expect(chat.stopButton.hidden).toBe(false);
+    expect(chat.working.isConnected).toBe(true);
+    line({ type: 'result', subtype: 'success' });
+    line({ type: 'result', subtype: 'success' });
+    expect(chat.stopButton.hidden).toBe(true);
+    say({ type: 'busy', count: 0 });
+    expect(chat.working.isConnected).toBe(false);
+  });
+
   it('starts empty again when brain starts again', () => {
     chat.input.value = 'one';
     chat.submit();
@@ -265,6 +325,21 @@ describe('when brain ends', () => {
     expect(posted.at(-1)).toEqual({ type: 'restart' });
   });
 
+  it('offers to start again only for the brain that ended: once another runs, an old button does nothing', () => {
+    say({ type: 'exited', code: 1, problem: '' });
+    chat.input.value = 'on we go';
+    chat.submit();
+    say({ type: 'started', resumed: true, keep: true });
+    const old = $('.note.error button') as HTMLButtonElement;
+    expect(old.disabled).toBe(true);
+    old.click();
+    expect(posted.filter((message) => message.type === 'restart')).toEqual([]);
+    // The next end offers it again.
+    say({ type: 'exited', code: 1, problem: '' });
+    ($$('.note.error button')[1] as HTMLButtonElement).click();
+    expect(posted.at(-1)).toEqual({ type: 'restart' });
+  });
+
   it('says less when there is less to say', () => {
     say({ type: 'exited', code: null, problem: '' });
     say({ type: 'exited', code: 0, problem: 'ignored' });
@@ -282,7 +357,11 @@ describe('questions', () => {
     expect($('.question .title').textContent).toBe('Change this file?');
     expect($('.question pre.context').textContent).toBe('• Edit a.ts\n- old\n+ new');
     expect($$('.question button.choice').map((button) => button.className)).toEqual(['choice primary', 'choice', 'choice']);
-    expect(document.activeElement).toBe($('.question button'));
+    // The card has the keyboard, none of its buttons: a key meant for something else answers nothing.
+    expect(document.activeElement).toBe($('.question'));
+    key($('.question'), 'Enter');
+    key($('.question'), ' ');
+    expect(posted.filter((message) => message.type === 'answer')).toEqual([]);
     $$('.question button.choice')[1]!.click();
     expect(posted.at(-1)).toEqual({ type: 'answer', id: 'brain-1', response: { picked: [1] } });
     expect($('.question').className).toBe('question answered');
@@ -295,6 +374,8 @@ describe('questions', () => {
 
   it('offers several choices as boxes to tick', () => {
     ask('brain-3', { subtype: 'brain_choose', title: 'Which colours?', multi: true, choices: [{ label: 'red' }, { label: 'blue', hint: 'calm' }] });
+    // Not a box to tick, which a space meant for something else would tick.
+    expect(document.activeElement).toBe($('.question'));
     const boxes = $$('.question input[type=checkbox]') as HTMLInputElement[];
     boxes[1]!.checked = true;
     ($('.question button.primary') as HTMLButtonElement).click();
@@ -327,6 +408,28 @@ describe('questions', () => {
     expect(posted.at(-1)).toEqual({ type: 'answer', id: 'brain-7', response: {} });
   });
 
+  it('leaves the keyboard in the box while the user writes there, so that no key meant for it answers', () => {
+    vi.useFakeTimers();
+    const choices = [{ label: 'Yes' }, { label: 'No' }];
+    chat.input.focus();
+    // A draft in the box: the card waits for a click, and Enter goes on writing the message.
+    type('and also');
+    ask('brain-1', { subtype: 'brain_choose', title: 'Run rm -rf build?', choices });
+    expect(document.activeElement).toBe(chat.input);
+    // Sent just now, and the next key on its way: an empty box counts as written in for a moment.
+    key(chat.input, 'Enter');
+    expect(posted.filter((message) => message.type === 'answer')).toEqual([]);
+    ask('brain-2', { subtype: 'brain_question', prompt: 'Why?' });
+    expect(document.activeElement).toBe(chat.input);
+    // Nothing typed for a while: the question takes the keyboard, the card itself, from where Tab picks.
+    vi.advanceTimersByTime(1500);
+    ask('brain-3', { subtype: 'brain_choose', title: 'Which?', initial: 1, choices });
+    expect(document.activeElement).toBe($$('.question')[2]);
+    // Elsewhere than in the box, it takes the keyboard at once: the field of a question to write in.
+    ask('brain-4', { subtype: 'brain_question', prompt: 'Name?' });
+    expect(document.activeElement).toBe($$('.question')[3]!.querySelector('input'));
+  });
+
   it('marks a question brain withdrew, and ignores withdrawals it does not know', () => {
     line({ type: 'control_request', request_id: 'brain-8', request: 'odd' });
     line({ type: 'control_cancel_request', request_id: 'brain-8' });
@@ -351,6 +454,18 @@ describe('the mode and the model', () => {
     expect(chat.modeButton.textContent).toBe('odd');
     key(chat.input, 'Tab');
     expect(posted.at(-1)).toEqual({ type: 'setMode', mode: 'default' });
+  });
+
+  it('changes the mode with Shift+Tab also while a list is open, and picks nothing from it', () => {
+    line({ type: 'system', subtype: 'init', slash_commands: ['review'] });
+    type('/');
+    expect(chat.popup.element.hidden).toBe(false);
+    key(chat.input, 'Tab', { shiftKey: true });
+    expect(posted.at(-1)).toEqual({ type: 'setMode', mode: 'acceptEdits' });
+    expect(chat.input.value).toBe('/');
+    // Tab alone picks.
+    key(chat.input, 'Tab');
+    expect(chat.input.value).toBe('/review ');
   });
 
   it('lists the models to pick one, and says what went wrong', () => {

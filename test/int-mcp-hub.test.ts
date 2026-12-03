@@ -1,4 +1,5 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ToolSet } from 'ai';
@@ -416,6 +417,121 @@ describe('connecting', () => {
     const hub = hubFor();
     await hub.connect({ fake: { url: fake.url, source: 'project' } });
     expect(hub.statuses[0]!.source).toBe('project');
+  });
+
+  it('closes a connection that comes about only after it was given up', async () => {
+    fake.slow.set('initialize', 600);
+    fake.methods['tools/list'] = () => ({ tools: [{ name: 'late', inputSchema: { type: 'object' } }] });
+    const { status, tools } = await connectFake({ timeouts: { connect: 200 } });
+    expect(status).toMatchObject({ state: 'failed', error: 'No answer within 0.2 seconds.' });
+    await new Promise((done) => setTimeout(done, 900));
+    // The late connection was not used: its tools were never asked for.
+    expect(fake.calls).toContain('initialize');
+    expect(fake.calls).not.toContain('tools/list');
+    expect(tools).toEqual({});
+  });
+});
+
+/** A program that says its process id in `pidFile` and never answers: a server that takes long to start. */
+function slowServer(pidFile: string): { command: string; args: string[] } {
+  const script = join(workDir, 'slow-server.mjs');
+  writeFileSync(script, ["import { writeFileSync } from 'node:fs';", 'writeFileSync(process.argv[2], String(process.pid));', 'process.stdin.resume();'].join('\n'));
+  return { command: process.execPath, args: [script, pidFile] };
+}
+
+/** The process id `slowServer` says, once it has started. */
+async function startedPid(pidFile: string): Promise<number> {
+  for (const end = Date.now() + 10_000; !existsSync(pidFile); ) {
+    if (Date.now() > end) throw new Error('The server did not start.');
+    await new Promise((done) => setTimeout(done, 10));
+  }
+  return Number(readFileSync(pidFile, 'utf8'));
+}
+
+describe('what happens to a server while it connects', () => {
+  const pidFile = () => join(workDir, 'server.pid');
+
+  it('a close ends its program at once, not only once connecting is over', async () => {
+    const hub = hubFor({ timeouts: { connect: 20_000 } });
+    const connecting = hub.connect({ slow: slowServer(pidFile()) });
+    const pid = await startedPid(pidFile());
+    const started = Date.now();
+    await hub.close();
+    expect(processRuns(pid)).toBe(false);
+    await connecting;
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(hub.tools).toEqual({});
+    expect(hub.statuses[0]).toMatchObject({ state: 'failed', tools: [] });
+  });
+
+  it('one added again under its name replaces it: the first program ends, its tools never come', async () => {
+    fake.methods['tools/list'] = () => ({ tools: [{ name: 'echo', inputSchema: { type: 'object' } }] });
+    const hub = hubFor({ timeouts: { connect: 20_000 } });
+    const first = hub.add('one', slowServer(pidFile()));
+    const pid = await startedPid(pidFile());
+    const second = await hub.add('one', { url: fake.url });
+    expect(processRuns(pid)).toBe(false);
+    expect((await first).state).toBe('failed');
+    expect(second.state).toBe('connected');
+    expect(hub.statuses).toEqual([second]);
+    expect(Object.keys(hub.tools)).toEqual(['mcp__one__echo']);
+  });
+
+  it('switched off while it connects, it stays off', async () => {
+    const hub = hubFor({ timeouts: { connect: 20_000 } });
+    const connecting = hub.connect({ slow: slowServer(pidFile()) });
+    const pid = await startedPid(pidFile());
+    await hub.disable('slow');
+    expect(processRuns(pid)).toBe(false);
+    await connecting;
+    expect(hub.statuses[0]).toMatchObject({ state: 'failed', error: 'switched off in this session' });
+  });
+
+  it('one that cannot be reached has its program ended right away, not only when the session ends', async () => {
+    const hub = hubFor({ timeouts: { connect: 300 } });
+    await hub.connect({ slow: slowServer(pidFile()) });
+    expect(hub.statuses[0]).toMatchObject({ state: 'failed', error: 'No answer within 0.3 seconds.' });
+    expect(processRuns(await startedPid(pidFile()))).toBe(false);
+  });
+});
+
+describe('the names of the tools', () => {
+  const offering = (...names: string[]) => () => ({ tools: names.map((name) => ({ name, inputSchema: { type: 'object' } })) });
+  const marked = (server: string, tool: string) => `${`mcp__${server}__${tool}`.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 55)}_${createHash('sha256').update(JSON.stringify([server, tool])).digest('hex').slice(0, 8)}`;
+
+  it('stay apart where cutting them to 64 characters makes them alike', async () => {
+    fake.methods['tools/list'] = offering('get_entity_state', 'get_entity_history');
+    const server = 'plugin_claude-code-home-assistant_home-assistant';
+    const hub = hubFor();
+    const tools = await hub.connect({ [server]: { url: fake.url } });
+    const plain = `mcp__${server}__get_entit`;
+    expect(plain).toHaveLength(64);
+    expect(hub.statuses[0]!.tools.map((info) => [info.name, info.tool])).toEqual([
+      [plain, 'get_entity_state'],
+      [marked(server, 'get_entity_history'), 'get_entity_history'],
+    ]);
+    expect(Object.keys(tools).filter((name) => name.startsWith('mcp__'))).toHaveLength(2);
+    expect(Object.keys(tools).every((name) => name.length <= 64)).toBe(true);
+  });
+
+  it('stay apart for servers whose names are alike once made plain, and switching one off leaves the other', async () => {
+    fake.methods['tools/list'] = offering('echo');
+    const hub = hubFor();
+    await hub.connect({ 'my.db': { url: fake.url } });
+    await hub.add('my_db', { url: fake.url });
+    const named = () => Object.fromEntries(hub.statuses.map((status) => [status.name, status.tools.map((info) => info.name)]));
+    expect(named()).toEqual({ 'my.db': ['mcp__my_db__echo'], my_db: [marked('my_db', 'echo')] });
+    await hub.disable('my_db');
+    expect(Object.keys(hub.tools).filter((name) => name.startsWith('mcp__'))).toEqual(['mcp__my_db__echo']);
+    await hub.disable('my.db');
+    expect(hub.tools).toEqual({});
+  });
+
+  it('a tool a server lists twice is offered once', async () => {
+    fake.methods['tools/list'] = offering('echo', 'echo', 'echo');
+    const { status, tools } = await connectFake();
+    expect(status.tools.map((info) => info.name)).toEqual(['mcp__fake__echo']);
+    expect(Object.keys(tools).filter((name) => name.startsWith('mcp__'))).toEqual(['mcp__fake__echo']);
   });
 });
 

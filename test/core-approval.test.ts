@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { Approver, callScope, commandPrefix, commandPrefixes, DENIED, DONT_ASK_DENIED, forbiddenBy, isReadOnlyCommand, PLAN_DENIED, realPath, type ApprovalRequest, type ApproverOptions } from '../src/approval.js';
+import { Approver, callScope, commandPrefix, commandPrefixes, DENIED, DONT_ASK_DENIED, forbiddenBy, isReadOnlyCommand, linkedAway, PLAN_DENIED, realPath, STOPPED, type ApprovalRequest, type ApproverOptions } from '../src/approval.js';
 import type { Choice } from '../src/ui.js';
 import { ScriptedTerminal } from './support/core-terminal.js';
 
@@ -25,8 +25,8 @@ describe('commands', () => {
     expect(commandPrefix('ls -la')).toBe('ls');
     expect(commandPrefix('  ')).toBeUndefined();
     expect(commandPrefix('a && b')).toBeUndefined();
-    expect(commandPrefixes('FOO=1 sudo git push -f; cd x | env LANG=C npm test $(rm -rf /)')).toEqual(['git', 'git push', 'cd', 'cd x', 'npm', 'npm test', 'rm', 'rm -rf']);
-    expect(commandPrefixes('time   ')).toEqual([]);
+    expect(commandPrefixes('FOO=1 sudo git push -f; cd x | env LANG=C npm test $(rm -rf /)')).toEqual(['sudo', 'git', 'git push', 'cd', 'cd x', 'env', 'npm', 'npm test', 'rm', 'rm -rf']);
+    expect(commandPrefixes('time   ')).toEqual(['time']);
   });
 
   it('knows commands that only look', () => {
@@ -43,11 +43,97 @@ describe('commands', () => {
       expect(isReadOnlyCommand(more)).toBe(false);
     }
     expect(isReadOnlyCommand('tree src')).toBe(true);
+    // Another computer wherever its address stands, also where PowerShell reads it.
+    for (const more of ['ls "\\\\host\\share"', 'gci -Path:\\\\host\\share', 'Get-ChildItem FileSystem::\\\\host\\share', "dir '//host/share'"]) {
+      expect(isReadOnlyCommand(more), more).toBe(false);
+    }
+  });
+
+  it('counts a reading Git command as such only while it stays in the folder and uses no option that does more', () => {
+    // Given a path outside the repository, `git diff` compares files there and prints them.
+    for (const outside of ['git diff ../../.ssh/id_rsa README.md', 'git diff /etc/passwd /dev/null', 'git diff C:\\Users\\me\\.ssh\\id_rsa a', 'git diff ~/.netrc a', 'git log -- ..', 'git show "../x"', 'git blame src/../../x']) {
+      expect(isReadOnlyCommand(outside), outside).toBe(false);
+    }
+    // Git takes the beginning of a long option, so these are --contents, --output, --no-index and --ext-diff.
+    for (const shortened of ['git blame --conte=/etc/passwd a.txt', 'git blame --cont /etc/passwd a', 'git log --outp=x', 'git diff --no-ind a b', 'git diff --ext', "git diff '--textconv'"]) {
+      expect(isReadOnlyCommand(shortened), shortened).toBe(false);
+    }
+    // Ranges, options that switch something off, and paths inside stay reading.
+    for (const reading of ['git diff head..main', 'git log head...main --stat', 'git diff --no-ext-diff --no-textconv', 'git diff -- src/a.ts', 'git log --format=%h -- .', 'git status --']) {
+      expect(isReadOnlyCommand(reading), reading).toBe(true);
+    }
+    // Looking anywhere outside asks, as the read tools do: names, sizes and counts are read there too.
+    for (const outside of ['ls ~/.ssh', 'ls -la /', 'dir C:\\Users\\me', 'gci -Path:C:\\Users', "Get-ChildItem -Path '..\\..'", 'stat ../.env', 'wc -l ../secrets.txt', 'du --max-depth=1 ~', 'tree --fromfile=/etc/x', 'ls "~/x"']) {
+      expect(isReadOnlyCommand(outside), outside).toBe(false);
+    }
+    for (const inside of ['ls -la', 'ls src', 'dir .\\src', 'gci -Recurse -Filter *.ts', 'du -sh -- .', 'wc -l src/a.ts', 'ls --color=auto', 'which node', 'stat ./a..b']) {
+      expect(isReadOnlyCommand(inside), inside).toBe(true);
+    }
     // Forbidding rules see the program however it is written, and the commands that others run.
     expect(commandPrefixes('\\rm -rf x; "rm" y; /bin/rm z; C:\\tools\\rm.exe w')).toEqual(['rm', 'rm -rf', 'rm y', 'rm z', 'rm w']);
-    expect(commandPrefixes("xargs -n 1 rm < list; timeout 5 rm a; sudo -n rm b; sh -c 'rm -rf c'")).toEqual(['rm', 'rm <', 'rm a', 'rm b', 'sh', 'sh -c', 'rm -rf']);
+    expect(commandPrefixes("xargs -n 1 rm < list; timeout 5 rm a; sudo -n rm b; sh -c 'rm -rf c'")).toEqual(['xargs', 'xargs -n', 'rm', 'rm <', 'timeout', 'timeout 5', 'rm a', 'sudo', 'sudo -n', 'rm b', 'sh', 'sh -c', 'rm -rf']);
     expect(commandPrefixes('/ x')).toEqual([]);
     expect(commandPrefixes('git status\rRemove-Item -Recurse x')).toEqual(['git', 'git status', 'remove-item', 'remove-item -recurse']);
+  });
+
+  it('finds a forbidden command behind the options of Git, of a wrapper, and behind a shell', async () => {
+    const { approver } = make({ deny: ['shell:git push', 'shell:rm', 'shell:del', 'shell:remove-item', 'shell:sudo'] }, false);
+    const hidden: Array<[string, string]> = [
+      ['git -C . push --force', 'shell:git push'],
+      ['git -c core.editor=x --no-pager push', 'shell:git push'],
+      ['timeout -s KILL 5 rm -rf x', 'shell:rm'],
+      ['xargs -I % rm % < list', 'shell:rm'],
+      ['cmd /c del x', 'shell:del'],
+      ['cmd.exe /d /c del x', 'shell:del'],
+      ['cmd /cdel x', 'shell:del'],
+      ['powershell -NoProfile -Command Remove-Item x', 'shell:remove-item'],
+      ['pwsh -comm Remove-Item x', 'shell:remove-item'],
+      ['bash -lc rm x', 'shell:rm'],
+      ['/usr/bin/env bash -c rm x', 'shell:rm'],
+      ['sudo -u root ls', 'shell:sudo'],
+    ];
+    for (const [command, rule] of hidden) expect(await approver.request({ kind: 'shell', subject: command }), command).toBe(forbiddenBy(rule));
+    // The value of an option is not the command: `sudo -u rm ls` runs ls as the user "rm".
+    expect(commandPrefixes('sudo -u rm ls')).toEqual(['sudo', 'sudo -u', 'ls']);
+    expect(commandPrefixes('env -- rm x')).toEqual(['env', 'env --', 'rm', 'rm x']);
+    expect(commandPrefixes('git --git-dir')).toEqual(['git']);
+    // A shell given no command after its flag, or something else before it, runs a script: that is the command.
+    expect(commandPrefixes('sh script.sh -c x')).toEqual(['sh', 'sh script.sh']);
+    expect(commandPrefixes('bash -x')).toEqual(['bash', 'bash -x']);
+  });
+});
+
+describe('what is granted for a while', () => {
+  const mkdir = { kind: 'shell' as const, subject: 'mkdir x' };
+
+  it('holds for the work that it was granted to, not for other work at the same time', async () => {
+    const { approver } = make({}, false);
+    // A sub-agent in the background, granted what its skill allows, waits while the conversation goes on.
+    let goOn!: () => void;
+    const waiting = new Promise<void>((resolve) => (goOn = resolve));
+    const background = approver.withGrants(['shell:mkdir'], async () => (await waiting, approver.request(mkdir)), false);
+    expect(await approver.request(mkdir)).toBe(DENIED);
+    expect(approver.precheck(mkdir)).toBe('it needs your approval');
+    goOn();
+    expect(await background).toBeNull();
+    // Nested work sees what was granted around it too.
+    expect(approver.withGrants(['shell:mkdir'], () => approver.withGrants(['web:example.com'], () => approver.precheck(mkdir)))).toBeNull();
+  });
+
+  it('gives what the conversation is granted to work that inherits it, while it does', async () => {
+    const { approver } = make({}, false);
+    const release = approver.grant(['shell:mkdir']);
+    expect(await approver.request(mkdir)).toBeNull();
+    expect(await approver.withGrants([], () => approver.request(mkdir))).toBeNull();
+    expect(await approver.withGrants([], () => approver.request(mkdir), false)).toBe(DENIED);
+    // A sub-agent moved to the background stops inheriting.
+    let attached = true;
+    const ask = () => approver.withGrants([], () => approver.precheck(mkdir), () => attached);
+    expect(ask()).toBeNull();
+    attached = false;
+    expect(ask()).toBe('it needs your approval');
+    release();
+    expect(await approver.request(mkdir)).toBe(DENIED);
   });
 });
 
@@ -126,6 +212,34 @@ describe('Approver settings', () => {
   });
 });
 
+describe('a folder free for its asker', () => {
+  it('lets changes there pass without a question, also in plan mode, but not past a rule that forbids them', async () => {
+    const notes = resolve('/notes/helper');
+    const { approver } = make({}, false);
+    expect(await approver.request({ kind: 'edit', subject: join(notes, 'MEMORY.md'), freeIn: notes })).toBeNull();
+    expect(await approver.request({ kind: 'edit', subject: resolve('/notes/other.md'), freeIn: notes })).toBe(DENIED);
+    expect(await approver.request({ kind: 'edit', subject: join(notes, 'MEMORY.md'), freeIn: notes, mode: 'plan' })).toBeNull();
+    expect(await approver.request({ kind: 'edit', subject: resolve('/notes/other.md'), freeIn: notes, mode: 'plan' })).toBe(PLAN_DENIED);
+    const strict = make({ deny: ['edit'] }, false).approver;
+    expect(await strict.request({ kind: 'edit', subject: join(notes, 'MEMORY.md'), freeIn: notes })).toBe(forbiddenBy('edit'));
+  });
+
+  it('tells a folder reached through a link that leads elsewhere from one that is not', () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'brain-linked-')));
+    try {
+      mkdirSync(join(base, 'real', 'a'), { recursive: true });
+      symlinkSync(join(base, 'real'), join(base, 'link'), 'junction');
+      expect(linkedAway(join(base, 'real', 'a', 'not-yet'), base)).toBe(false);
+      expect(linkedAway(base, base)).toBe(false);
+      expect(linkedAway(join(base, 'link', 'a'), base)).toBe(true);
+      expect(linkedAway(join(base, 'link', 'missing'), base)).toBe(true);
+      expect(linkedAway(join(base, '..', 'x'), base)).toBe(true);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('"accept edits" and where it holds', () => {
   it('changes files of the project without asking, never outside it, in its Git and settings folders, through a link, or in brain\'s own folder', async () => {
     const base = realpathSync(mkdtempSync(join(tmpdir(), 'brain-edits-')));
@@ -145,6 +259,12 @@ describe('"accept edits" and where it holds', () => {
         expect(await approver.request({ kind: 'edit', subject })).toBe(DENIED);
       }
       expect(await approver.request({ kind: 'edit' })).toBe(DENIED);
+      // A worktree of the session is a copy of the project: its files change as the project's do, its Git and settings folders do not.
+      const tree = join(project, '.brain', 'worktrees', 'task-1');
+      expect(await approver.request({ kind: 'edit', subject: join(tree, 'src', 'a.ts') })).toBeNull();
+      for (const subject of [join(tree, '.git'), join(tree, '.claude', 'settings.json'), join(tree, 'src', '.git', 'hooks', 'x'), tree, join(project, '.brain', 'worktrees', 'x'), join(project, '.brain', 'memory', 'a', 'b')]) {
+        expect(await approver.request({ kind: 'edit', subject }), subject).toBe(DENIED);
+      }
       // A sub-agent in "acceptEdits" is held to the same places.
       approver.mode = 'ask';
       expect(await approver.request({ kind: 'edit', subject: join(project, 'src', 'b.ts'), mode: 'acceptEdits' })).toBeNull();
@@ -170,6 +290,16 @@ describe('rules that allow', () => {
     expect(await strict.request({ kind: 'web', subject: 'docs.example.com' })).toBe(forbiddenBy('web:example.com'));
     expect(await strict.request({ kind: 'web', subject: 'example.com' })).toBe(forbiddenBy('web:example.com'));
     expect(await strict.request({ kind: 'web' })).toBe(DENIED);
+    // A port, or the dot that closes a full name, does not make another host for a rule that forbids.
+    for (const subject of ['example.com:8443', 'example.com.', 'docs.example.com.:443', 'EXAMPLE.COM..']) {
+      expect(await strict.request({ kind: 'web', subject }), subject).toBe(forbiddenBy('web:example.com'));
+    }
+    expect(await strict.request({ kind: 'web', subject: 'example.community' })).toBe(DENIED);
+    const onePort = make({ deny: ['web:example.com:8443', 'web:[::1]'] }, false).approver;
+    expect(await onePort.request({ kind: 'web', subject: 'example.com:8443' })).toBe(forbiddenBy('web:example.com:8443'));
+    expect(await onePort.request({ kind: 'web', subject: '[::1]:8080' })).toBe(forbiddenBy('web:[::1]'));
+    // A rule that allows still names exactly one host.
+    expect(await approver.request({ kind: 'web', subject: 'example.com:8443' })).toBe(DENIED);
   });
 
   it('allows an MCP tool by itself or by its server, and reading by folder', async () => {
@@ -276,6 +406,27 @@ describe('hooks, the editor and an approval tool', () => {
     expect(await approver.request({ ...change, asker: 'helper' })).toBeNull();
     expect(await approver.request({ kind: 'edit', subject: 'a.ts' })).toBeNull();
     expect(verdicts).toEqual([]);
+  });
+
+  it('decides nothing once the turn was stopped, also while a change was shown in the editor', async () => {
+    const { approver, term, denied } = make();
+    const stop = new AbortController();
+    const signals: Array<AbortSignal | undefined> = [];
+    // The user accepts in the editor only after the turn was stopped there.
+    approver.reviewInEditor = async (_file, _proposed, signal) => {
+      signals.push(signal);
+      stop.abort();
+      return 'accepted';
+    };
+    const change = { kind: 'edit' as const, subject: 'a.ts', proposed: 'new' };
+    expect(await callScope.run({ signal: stop.signal }, () => approver.request(change))).toBe(STOPPED);
+    expect(signals).toEqual([stop.signal]);
+    // Stopped before the question: nobody is asked.
+    term.answers = ['yes'];
+    expect(await callScope.run({ signal: stop.signal }, () => approver.request({ kind: 'shell', subject: 'npm publish' }))).toBe(STOPPED);
+    expect(term.answers).toEqual(['yes']);
+    expect(signals).toHaveLength(1);
+    expect(denied).toEqual([STOPPED, STOPPED]);
   });
 
   it('asks an approval tool instead of the user', async () => {

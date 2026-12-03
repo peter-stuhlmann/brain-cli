@@ -1,5 +1,7 @@
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { runHooks } from '../src/hooks.js';
 import { samePath } from '../src/plugin-common.js';
 import { compareVersions, parseVersion } from '../src/plugin-versions.js';
 import {
@@ -67,6 +69,42 @@ describe('the parts of a plugin, as they are declared', () => {
     const hooks = pluginHooks({ name: 'hooky', root }, project);
     expect(hooks).toEqual({ PostToolUse: [expect.objectContaining({ type: 'http', url: 'https://example.com/hook' })] });
     expect(pluginParts({ root }).find((part) => part.kind === 'hook')).toEqual({ kind: 'hook', names: ['PostToolUse'], count: 1 });
+  });
+
+  it('a hook command line names the folders by the variables that hold them, as its shell writes them', () => {
+    const root = plugin('hooky', {
+      hooks: {
+        PreToolUse: [
+          { hooks: [{ type: 'command', command: 'node "${BRAIN_PLUGIN_ROOT}/a.js" ${CLAUDE_PLUGIN_DATA}' }] },
+          { hooks: [{ type: 'command', command: '"${CLAUDE_PLUGIN_ROOT}/b.sh"', shell: 'bash' }] },
+          // Without a shell, nothing reads the folder as code: the program gets it as it is.
+          { hooks: [{ type: 'command', command: '${CLAUDE_PLUGIN_ROOT}/c', args: ['${CLAUDE_PROJECT_DIR}'] }] },
+          { hooks: [{ type: 'http', url: 'http://127.0.0.1:1/${CLAUDE_PROJECT_DIR}' }] },
+        ],
+      },
+    });
+    const commands = (platform: NodeJS.Platform) => pluginHooks({ name: 'hooky', root }, project, platform).PreToolUse?.map((hook) => [hook.command ?? hook.url, ...(hook.args ?? [])]);
+    expect(commands('win32')).toEqual([
+      ['node "${env:CLAUDE_PLUGIN_ROOT}/a.js" ${env:CLAUDE_PLUGIN_DATA}'],
+      ['"${CLAUDE_PLUGIN_ROOT}/b.sh"'],
+      [`${root}/c`, project],
+      [`http://127.0.0.1:1/${project}`],
+    ]);
+    expect(commands('linux')?.[0]).toEqual(['node "${CLAUDE_PLUGIN_ROOT}/a.js" ${CLAUDE_PLUGIN_DATA}']);
+  });
+
+  it('a folder whose name is a command does not run when a hook command line is given that folder', async () => {
+    const cwd = join(workDir, 'a$(mkdir pwned);b');
+    mkdirSync(cwd, { recursive: true });
+    const root = plugin('hooky', { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo "${CLAUDE_PROJECT_DIR}|${BRAIN_PLUGIN_ROOT}"' }] }] } });
+    const part = { name: 'hooky', root };
+    // As a session runs it: with the plugin's folders in the hook's environment.
+    const env = pluginEnv(part, cwd);
+    const SessionStart = pluginHooks(part, cwd).SessionStart?.map((hook) => ({ ...hook, env }));
+    const outcome = await runHooks({ SessionStart }, 'SessionStart', {}, { cwd, sessionId: 'test' });
+    expect(outcome.warnings).toEqual([]);
+    expect(outcome.output).toContain(`${cwd}|${root}`);
+    expect(existsSync(join(cwd, 'pwned'))).toBe(false);
   });
 
   it('an MCP server that is not an object is left out; the others keep what is not a text as it is', () => {

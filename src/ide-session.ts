@@ -67,8 +67,8 @@ export class IdeSession {
       this.selection = next;
       this.opts.refresh();
     });
-    approver.reviewInEditor = async (file, proposed) => {
-      const answer = await connected.showDiff(file, proposed, { title: `brain: ${file.split(/[\\/]/).pop()}` }).catch(() => undefined);
+    approver.reviewInEditor = async (file, proposed, signal) => {
+      const answer = await connected.showDiff(file, proposed, { title: `brain: ${file.split(/[\\/]/).pop()}`, signal }).catch(() => undefined);
       return answer?.outcome === 'accepted' || answer?.outcome === 'rejected' ? answer.outcome : undefined;
     };
     this.opts.addTools(this.tools(connected));

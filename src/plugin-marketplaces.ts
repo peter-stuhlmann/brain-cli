@@ -159,11 +159,28 @@ function refuseTakenName(name: string, source: string, known: Record<string, Mar
   }
 }
 
-/** Refuses a source an administrator does not allow. `named` are the spellings of it. */
-function refuseByRules(source: string, named: string[], rules: MarketplaceRules): void {
+/** Why an administrator does not allow the marketplace at `source`, if they do not: it is matched in each spelling of it. */
+function refusalOf(source: string, place: MarketplacePlace, rules: MarketplaceRules): string | undefined {
+  const named = unique([source, source.replace(/#[^#]+$/, ''), ...('address' in place ? [place.address] : [])]);
   const matches = (listed: string) => named.some((name) => sameSource(name, listed));
-  if (rules.blocked?.some(matches)) throw new PluginError(`An administrator has blocked the marketplace ${source}.`);
-  if (rules.allowed && !rules.allowed.some(matches)) throw new PluginError(`An administrator allows marketplaces only from: ${rules.allowed.join(', ') || '(none)'}.`);
+  if (rules.blocked?.some(matches)) return `An administrator has blocked the marketplace ${source}.`;
+  if (rules.allowed && !rules.allowed.some(matches)) return `An administrator allows marketplaces only from: ${rules.allowed.join(', ') || '(none)'}.`;
+  return undefined;
+}
+
+/**
+ * Why an administrator does not allow a marketplace that was added already, if they do not. The
+ * rules can be newer than the marketplace: what it offers is then neither fetched nor installed.
+ */
+export function marketplaceRefusal(marketplace: Marketplace, rules: MarketplaceRules): string | undefined {
+  const source = marketplace.ref ? `${marketplace.source}#${marketplace.ref}` : marketplace.source;
+  return refusalOf(source, marketplacePlace(source), rules);
+}
+
+/** Refuses a marketplace that was added already, but that an administrator does not allow. */
+export function refuseMarketplace(marketplace: Marketplace, rules: MarketplaceRules): void {
+  const why = marketplaceRefusal(marketplace, rules);
+  if (why) throw new PluginError(why);
 }
 
 /** Fetches the marketplace at a Git address or on the web, puts it below the plugins folder and returns that folder. */
@@ -189,7 +206,8 @@ async function fetchMarketplace(address: string, hosted: boolean, ref: string | 
 export async function addMarketplace(source: string, rules: MarketplaceRules = {}): Promise<Marketplace> {
   const place = marketplacePlace(source);
   const from = sourceOf(place);
-  refuseByRules(source, unique([source, source.replace(/#[^#]+$/, ''), ...('address' in place ? [place.address] : [])]), rules);
+  const why = refusalOf(source, place, rules);
+  if (why) throw new PluginError(why);
   const known = readMarketplaces();
   if (!('address' in place) && !existsSync(place.root)) throw new PluginError(`${source} is neither a folder nor the address of a Git repository.`);
   const root = 'address' in place ? await fetchMarketplace(place.address, place.hosted, place.ref, known) : place.root;
@@ -208,10 +226,14 @@ export function knownMarketplaceAt(source: string): Marketplace | undefined {
   return Object.values(readMarketplaces()).find((marketplace) => sameSource(marketplace.source, sourceOf(place)) && marketplace.ref === ref);
 }
 
-/** Fetches a marketplace that came from a Git repository or from the web again. One from a folder is always current. */
-export async function updateMarketplace(name: string): Promise<Marketplace> {
+/**
+ * Fetches a marketplace that came from a Git repository or from the web again. One from a folder
+ * is always current. One an administrator does not allow (any more) is not fetched.
+ */
+export async function updateMarketplace(name: string, rules: MarketplaceRules = {}): Promise<Marketplace> {
   const marketplace = readMarketplaces()[name];
   if (!marketplace) throw new PluginError(`There is no marketplace "${name}".`);
+  refuseMarketplace(marketplace, rules);
   if (isHostedFile(marketplace.source)) await fetchMarketplaceFile(marketplace.source, marketplace.root);
   else if (gitAddress(marketplace.source) && existsSync(join(marketplace.root, '.git'))) await git(['pull', '--ff-only', '--depth', '1'], marketplace.root);
   return marketplace;

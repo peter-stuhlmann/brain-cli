@@ -1,6 +1,7 @@
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, rmdirSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import type { ShellWrap } from './tools/shell.js';
 
 /**
  * Runs shell commands in an operating system sandbox: they can read the
@@ -137,8 +138,67 @@ function hiddenEntries(home: string): Array<{ path: string; folder: boolean }> {
   });
 }
 
-/** The protected folders of the project that are there, with links followed. */
-const protectedFolders = (cwd: string) => PROTECTED_IN_PROJECT.map((name) => join(cwd, name)).filter((path) => existsSync(path)).map(real);
+/**
+ * The protected folders of the project, with links followed; those not there yet where they would
+ * be made. A command in the sandbox must not make one either: a `.git` with hooks of its own, or
+ * settings of brain or an editor, would act later outside the sandbox.
+ */
+const protectedFolders = (cwd: string) => PROTECTED_IN_PROJECT.map((name) => real(join(real(cwd), name)));
+
+/** The protected folders brain made for commands in the sandbox, with how many of them still run. */
+const heldPlaces = new Map<string, number>();
+/** Whether the folders still held are taken away as brain ends, also while a command in the background runs. */
+let releasedOnExit = false;
+
+/** Takes away a protected folder brain made, if it is still empty: one that holds something now was filled from outside the sandbox. */
+function takeAway(path: string): void {
+  heldPlaces.delete(path);
+  try {
+    rmdirSync(path);
+  } catch {
+    // not empty, or gone already
+  }
+}
+
+/** A command ended: the folders it was the last to need are taken away. */
+function releasePlaces(paths: string[]): void {
+  for (const path of paths) {
+    const left = (heldPlaces.get(path) ?? 1) - 1;
+    if (left > 0) heldPlaces.set(path, left);
+    else takeAway(path);
+  }
+}
+
+/** brain ends: the folders it made are taken away, also those a command in the background still runs with. */
+export function releaseAllPlaces(): void {
+  for (const path of [...heldPlaces.keys()]) takeAway(path);
+}
+
+/**
+ * Makes the protected folders of the project that are not there yet, empty: bubblewrap can lay a
+ * read-only layer only over what exists. Gives back what takes them away again once the command
+ * ended, so that the project is not left with empty `.git`, `.vscode` or `.idea` folders. A folder
+ * another command still runs with stays until that one ended too.
+ */
+function holdProtectedPlaces(cwd: string): () => void {
+  const held: string[] = [];
+  for (const name of PROTECTED_IN_PROJECT) {
+    const path = join(real(cwd), name);
+    let made = false;
+    try {
+      mkdirSync(path);
+      made = true;
+    } catch {
+      // There already; or the project cannot be written, and then the command cannot make it either.
+    }
+    if (!made && !heldPlaces.has(path)) continue; // one of the project's own
+    if (!releasedOnExit) process.once('exit', releaseAllPlaces);
+    releasedOnExit = true;
+    heldPlaces.set(path, (heldPlaces.get(path) ?? 0) + 1);
+    held.push(path);
+  }
+  return () => releasePlaces(held);
+}
 
 /** The seatbelt profile for macOS. */
 export function seatbeltProfile(cwd: string, config: SandboxConfig = {}, home = homedir()): string {
@@ -175,8 +235,8 @@ export function secretVariables(env: NodeJS.ProcessEnv = process.env): string[] 
 export function bwrapArgs(cwd: string, config: SandboxConfig = {}, home = homedir(), env: NodeJS.ProcessEnv = process.env): string[] {
   const args = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc'];
   for (const dir of writableDirs(cwd, config)) if (existsSync(dir)) args.push('--bind', dir, dir);
-  // Laid over the writable project afterwards, so that they stay as they are.
-  for (const path of protectedFolders(cwd)) args.push('--ro-bind', path, path);
+  // Laid over the writable project afterwards, so that they stay as they are (see `holdProtectedPlaces`).
+  for (const path of protectedFolders(cwd)) if (existsSync(path)) args.push('--ro-bind', path, path);
   // An empty, read-only layer over what holds secrets, and over sockets that lead outside. Files need a file, folders a folder.
   for (const { path, folder } of [...hiddenEntries(home), ...outsideSockets(env)]) {
     if (folder) args.push('--tmpfs', path);
@@ -189,10 +249,17 @@ export function bwrapArgs(cwd: string, config: SandboxConfig = {}, home = homedi
   return args;
 }
 
-/** Turns a shell invocation into one that runs inside the sandbox. On macOS `env -u` takes the secrets away. */
-export function sandboxWrapper(kind: SandboxKind, cwd: string, config: SandboxConfig = {}, env: NodeJS.ProcessEnv = process.env): (file: string, args: string[]) => { file: string; args: string[] } {
+/**
+ * Turns a shell invocation into one that runs inside the sandbox. On macOS `env -u` takes the secrets
+ * away. On Linux the protected folders of the project that are missing are made first, empty, and
+ * `release` takes them away again once the command ended.
+ */
+export function sandboxWrapper(kind: SandboxKind, cwd: string, config: SandboxConfig = {}, env: NodeJS.ProcessEnv = process.env): ShellWrap {
   return (file, args) => {
-    if (kind === 'bwrap') return { file: 'bwrap', args: [...bwrapArgs(cwd, config, homedir(), env), file, ...args] };
+    if (kind === 'bwrap') {
+      const release = holdProtectedPlaces(cwd);
+      return { file: 'bwrap', args: [...bwrapArgs(cwd, config, homedir(), env), file, ...args], release };
+    }
     const secrets = secretVariables(env);
     const unset = secrets.length ? ['/usr/bin/env', ...secrets.flatMap((name) => ['-u', name])] : [];
     return { file: SEATBELT, args: ['-p', seatbeltProfile(cwd, config), ...unset, file, ...args] };

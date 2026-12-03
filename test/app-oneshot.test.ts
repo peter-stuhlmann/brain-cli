@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { fromMain, fromSubAgent } from './helpers.js';
-import { mcpServer, runPiped, Sink, workspace, type Workspace } from './support/app-kit.js';
+import { MCP_SERVER, mcpServer, runPiped, Sink, workspace, type Workspace } from './support/app-kit.js';
 
 /** `brain -p` in the test process: the formats, the input stream, slash commands, the wait for the background, and the exit codes. */
 
@@ -17,6 +17,16 @@ afterEach(async () => {
 }, 40_000);
 
 const run = (argv: string[], options: Parameters<typeof runPiped>[1] = {}) => runPiped([...argv, ...ws.endpoint()], { cwd: ws.dir, env: ws.env(), ...options });
+
+/** True while a process of this id runs. */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
 const jsonLines = (text: string): Array<Record<string, unknown>> => text.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
 const task = (args: object) => ({ name: 'task', args: { description: 'look around', prompt: 'Find it.', ...args } });
 
@@ -269,10 +279,16 @@ describe('--permission-prompt-tool', () => {
     expect(result!.permission_denials).toHaveLength(3);
   });
 
-  it('names the tool it does not find', async () => {
+  it('names the tool it does not find, and ends the servers it had started', async () => {
+    // The server says its process id; it would run as long as brain does, were it not ended.
+    const pidFile = join(ws.dir, 'server.pid');
+    const telling = ["import { writeFileSync } from 'node:fs';", 'writeFileSync(process.env.PID_FILE, String(process.pid));', MCP_SERVER].join('\n');
+    ws.writeConfig({ profiles: {}, mcpServers: { perm: { command: process.execPath, args: [ws.write('pid-server.mjs', telling)], env: { PID_FILE: pidFile } } } });
     const r = await run(['-p', 'go', '--permission-prompt-tool', 'mcp__none__approve']);
     expect(r.code).toBe(1);
     expect(r.stderr).toContain('--permission-prompt-tool: there is no MCP tool "mcp__none__approve". Give it as mcp__<server>__<tool>.');
+    const pid = Number(readFileSync(pidFile, 'utf8'));
+    expect(alive(pid)).toBe(false);
   });
 });
 

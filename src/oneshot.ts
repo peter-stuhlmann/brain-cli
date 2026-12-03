@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import type { TurnResult } from './agent.js';
 import type { Options } from './cli-options.js';
 import { ConfigError } from './config.js';
-import { HeadlessOutput, OUTPUT_FORMATS, toBlocks, type OutputFormat } from './headless.js';
+import { HeadlessOutput, historyOf, OUTPUT_FORMATS, type OutputFormat } from './headless.js';
 import type { PastedImage } from './mentions.js';
 import { answerControl, controlResponse, type InputStream } from './remote.js';
 import { sessionControl } from './remote-session.js';
@@ -117,11 +117,10 @@ export async function runOneShot(session: SessionSetup, { formats, headless, pro
   /** Writes a control line to the output stream, beside the messages. */
   const sendLine = (line: Record<string, unknown>) => void app.stdout.write(`${JSON.stringify(line)}\n`);
   // A program that shows the conversation is given what an earlier one held, when it goes on with it.
-  if (term.remote && agent.messages.length) {
-    const messages = agent.messages.filter((message) => message.role !== 'system').map((message) => ({ role: message.role === 'assistant' ? 'assistant' : 'user', content: toBlocks(message) }));
-    sendLine({ type: 'system', subtype: 'history', session_id: agent.sessionId, messages });
-  }
+  if (term.remote && agent.messages.length) sendLine({ type: 'system', subtype: 'history', session_id: agent.sessionId, messages: historyOf(agent.messages) });
   let interrupted = false;
+  /** The messages of the turns whose "result" is written: what a window that loads again is given (see `ControlTarget.history`). */
+  let reported = [...agent.messages];
   const target = sessionControl(session, {
     interrupt: () => {
       interrupted = true;
@@ -130,6 +129,7 @@ export async function runOneShot(session: SessionSetup, { formats, headless, pro
     },
     signal: turn.signal,
     findRecorder: app.findRecorder,
+    history: () => historyOf(reported),
   });
   const control = (id: string, request: Record<string, unknown>) =>
     answerControl(request, target).then(
@@ -156,11 +156,13 @@ export async function runOneShot(session: SessionSetup, { formats, headless, pro
   const answers = () => agent.messages.filter((message) => message.role === 'assistant').length;
   /** Where a run started: the result counts what came after, not what a resumed conversation held already. */
   const mark = () => ({ at: Date.now(), usage: { ...agent.usage }, cost: agent.cost, answers: answers() });
-  const report = (since: ReturnType<typeof mark>, outcome: TurnResult, structured?: unknown) =>
+  const report = (since: ReturnType<typeof mark>, outcome: TurnResult, structured?: unknown) => {
+    reported = [...agent.messages];
     headless?.result({
       sessionId: agent.sessionId,
       ok: outcome === 'ok' && !agent.ranOutOfSteps,
       subtype: agent.ranOutOfSteps ? 'error_max_turns' : outcome === 'ok' ? 'success' : 'error_during_execution',
+      interrupted: outcome === 'aborted',
       result: agent.lastAnswer(),
       started: since.at,
       turns: answers() - since.answers,
@@ -169,6 +171,7 @@ export async function runOneShot(session: SessionSetup, { formats, headless, pro
       structured,
       errors,
     });
+  };
   let since = mark();
   try {
     if (input) {
@@ -176,6 +179,9 @@ export async function runOneShot(session: SessionSetup, { formats, headless, pro
       // Requests of the program and answers to questions are handled as they come, also meanwhile.
       const stream = input;
       stream.handleRequests((id, request) => void control(id, request));
+      // A program that answers the questions and has gone, such as an editor that crashed, cannot
+      // answer any more nor read what is done for it: the work stops, and is not finished unwatched.
+      if (term.remote) stream.whenClosed(stop);
       for (let message = await stream.next(); message; message = await stream.next()) {
         current = new AbortController();
         interrupted = false;

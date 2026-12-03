@@ -2,11 +2,11 @@ import { existsSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { toolPattern } from './compat.js';
 import type { McpServer } from './config.js';
-import { HOOK_EVENTS, mergeHooks, normalizeHooks, type HookConfig } from './hooks.js';
+import { HOOK_EVENTS, mergeHooks, normalizeHooks, type Hook, type HookConfig } from './hooks.js';
 import type { LspServerConfig } from './lsp.js';
 import { asList, asText, isFolder, isObject, isTextRecord, isTexts, readdirNames, readJson, unique, type Json } from './plugin-common.js';
 import { declarations, declaredAt, namedPaths, type NamedPart, type Part, type Plugin } from './plugin-manifest.js';
-import { usesAnswer, withAnswers, withFolders } from './plugin-placeholders.js';
+import { usesAnswer, withAnswers, withFolderVariables, withFolders } from './plugin-placeholders.js';
 
 /**
  * The parts of a plugin: skills, commands, sub-agents, hooks, MCP servers, language servers,
@@ -166,12 +166,25 @@ function settingsIn(root: string, item: unknown): unknown {
 }
 
 /**
- * The hooks of a plugin: `hooks/hooks.json`, and what the manifest names with `hooks` (files,
- * or the hooks themselves). Tool names written for Claude Code are translated.
+ * A hook of a plugin with the plugin's folders in it. A command line that a shell runs names
+ * them by the environment variables that hold them (see `withFolderVariables`); everything else,
+ * a program started without a shell among it, gets the folders themselves.
  */
-export function pluginHooks(plugin: Part, cwd = process.cwd()): HookConfig {
+function hookWithFolders(hook: Hook, plugin: Part, cwd: string, platform: NodeJS.Platform): Hook {
+  const filled = withFolders(hook, plugin, cwd);
+  if (hook.command === undefined || hook.args) return filled;
+  return { ...filled, command: withFolderVariables(hook.command, hook.shell === 'bash' || platform !== 'win32' ? 'sh' : 'powershell') };
+}
+
+/**
+ * The hooks of a plugin: `hooks/hooks.json`, and what the manifest names with `hooks` (files,
+ * or the hooks themselves). Tool names written for Claude Code are translated. `platform`
+ * decides the shell that runs command lines.
+ */
+export function pluginHooks(plugin: Part, cwd = process.cwd(), platform: NodeJS.Platform = process.platform): HookConfig {
   const { main, added } = declarations(plugin.root);
-  const read = (value: unknown) => mergeHooks(...settingsFrom(plugin.root, value, 'hooks').map((raw) => normalizeHooks(withFolders(raw, plugin, cwd))));
+  const withFoldersIn = (config: HookConfig): HookConfig => Object.fromEntries(Object.entries(config).map(([event, list]) => [event, list?.map((hook) => hookWithFolders(hook, plugin, cwd, platform))]));
+  const read = (value: unknown) => mergeHooks(...settingsFrom(plugin.root, value, 'hooks').map((raw) => withFoldersIn(normalizeHooks(raw))));
   // What a marketplace entry says about an event takes the place of what the plugin says about it.
   const hooks: HookConfig = { ...mergeHooks(read('./hooks/hooks.json'), read(main.hooks)), ...read(added.hooks) };
   for (const event of HOOK_EVENTS) {

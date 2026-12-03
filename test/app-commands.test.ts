@@ -98,6 +98,7 @@ describe('the conversation', () => {
   });
 
   it('/export: into the clipboard, into a file from the menu, or nothing', async () => {
+    const pause = () => new Promise((done) => setTimeout(done, 900));
     ws.model.script = [{ text: 'Exported answer.' }];
     const copied: string[] = [];
     let reachable = true;
@@ -106,16 +107,22 @@ describe('the conversation', () => {
     await run(s, '/export', 'There is nothing to export yet.');
     await run(s, 'something to export', 'Exported answer.');
     await run(s, '/export', 'Export the conversation');
+    // A letter right after sending is not an answer: the next message may be on its way. A moment later it is.
+    await s.tty.press('c');
+    expect(copied).toEqual([]);
+    await pause();
     await s.tty.press('c');
     await s.tty.waitFor('Copied the conversation.');
     expect(copied[0]).toContain('> something to export');
     reachable = false;
     await run(s, '/export', 'Export the conversation');
+    await pause();
     await s.tty.press('c');
     await s.tty.waitFor('The clipboard could not be reached.');
     await run(s, '/export', 'Export the conversation');
     await s.tty.press('escape');
     await run(s, '/export', 'Export the conversation');
+    await pause();
     await s.tty.press('s');
     await s.tty.waitFor('Type the name of the file after /export and press Enter.');
     await inputIs(s, '/export');

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,7 +12,8 @@ import { agentMemoryDir, buildSystemPrompt, memoryNote, readIfPresent, readInstr
 import { askUser, enterPlanMode, exitPlanMode, scheduleTools, wakeupTime, watchCommand } from '../src/agent/session-tools.js';
 import { runSkillCommand, SkillError, skillAgent, withSkill } from '../src/agent/skills.js';
 import { searchTools, tooManyMcpTools, toolSearchTool } from '../src/agent/tool-search.js';
-import { Approver } from '../src/approval.js';
+import { wrapTools, type CallDisplay, type ToolWrapHost } from '../src/agent/tool-wrapper.js';
+import { Approver, type ApprovalRequest } from '../src/approval.js';
 import { SessionWorktree } from '../src/agent/session-worktree.js';
 import { clearToolResults, ContextTrimmer, CLEARED, estimateTokens, KEEP_WHEN_URGENT } from '../src/compact.js';
 import { snapshotEnvironment, withContext } from '../src/context.js';
@@ -228,6 +230,44 @@ describe('ToolCallGate', () => {
     await vi.advanceTimersByTimeAsync(1);
     await never;
     expect(timedOut).toBe(true);
+  });
+});
+
+describe('wrapTools', () => {
+  it('runs no call that was stopped while it waited for its text, or while a hook looked at it', async () => {
+    const ran: string[] = [];
+    const gate = new ToolCallGate();
+    const display: CallDisplay = { call: () => undefined, result: () => undefined, error: () => undefined, after: () => undefined };
+    let duringHook = () => {};
+    const host: ToolWrapHost = {
+      hook: async () => (duringHook(), { blocked: false, reason: '', output: '', warnings: [] }),
+      halt: (why) => {
+        throw new Error(why);
+      },
+      instructionsAfter: () => undefined,
+      warn: () => undefined,
+    };
+    const act = tool({ inputSchema: z.object({}), execute: async () => (ran.push('act'), 'done') });
+    const tools = wrapTools({ act }, display, { lock: new CallLock(), gate }, host);
+    const call = (id: string, abortSignal: AbortSignal) => tools.act!.execute!({} as never, { toolCallId: id, messages: [], abortSignal, context: undefined });
+    // Stopped while the text before it was still being printed.
+    const first = new AbortController();
+    const waiting = call('c1', first.signal);
+    await new Promise((resolve) => setImmediate(resolve));
+    first.abort();
+    gate.mark('c1');
+    await expect(waiting).rejects.toThrow(new AgentError('The turn was stopped before this call ran.'));
+    // Stopped while a PreToolUse hook ran: the hook has not said its piece.
+    const second = new AbortController();
+    duringHook = () => second.abort();
+    gate.mark('c2');
+    await expect(call('c2', second.signal)).rejects.toThrow('The turn was stopped before this call ran.');
+    expect(ran).toEqual([]);
+    // Not stopped, it runs.
+    duringHook = () => {};
+    gate.mark('c3');
+    expect(await call('c3', new AbortController().signal)).toBe('done');
+    expect(ran).toEqual(['act']);
   });
 });
 
@@ -473,6 +513,15 @@ describe('skills', () => {
       'to prepare itself it runs the command "rm -rf x", and it needs your approval.',
     );
     expect(await runSkillCommand('anything', 1000, undefined, { approver: allowAll, cwd: dir, noSkillCommands: true })).toContain('does not let skills run commands');
+  });
+
+  it("does not count a reading Git command as such where the repository's config names a program for it", async () => {
+    const checked: ApprovalRequest[] = [];
+    const recording = { precheck: (request: ApprovalRequest) => (checked.push(request), 'it needs your approval') };
+    execFileSync('git', ['init', '-q'], { cwd: dir, windowsHide: true });
+    execFileSync('git', ['config', 'core.fsmonitor', 'node monitor.js'], { cwd: dir, windowsHide: true });
+    await expect(runSkillCommand('git status', 1000, undefined, { approver: recording, cwd: dir })).rejects.toThrow(SkillError);
+    expect(checked).toEqual([{ kind: 'shell', subject: 'git status', sandboxed: false, notReadOnly: true }]);
   });
 
   it('puts together what skills in use set for a turn', () => {

@@ -66,10 +66,22 @@ async function startChat(options: { platform?: NodeJS.Platform } = {}) {
   /** What the extension told the page, of one type. */
   const told = (type: string) => page.posted.filter((message) => (message as { type: string }).type === type) as Array<Record<string, unknown>>;
   const last = () => brains.at(-1)!;
-  return { ...started, brains, view, page, told, last };
+  /** What the extension told the page after its first `from` messages, but for the selection, which comes with every load. */
+  const since = (from: number) => page.posted.slice(from).filter((message) => (message as { type: string }).type !== 'selection');
+  return { ...started, brains, view, page, told, last, since };
 }
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 15));
+
+/** A conversation as brain saves it once it holds a message: one that can be gone on with. */
+function saveSession(id: string, fields: Record<string, unknown> = {}): void {
+  const folder = join(sandbox.home, 'sessions');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, `${id}.json`), JSON.stringify({ cwd: sandbox.work, messages: [{ role: 'user', content: 'hi' }], title: id, updated: '1', ...fields }));
+}
+
+/** brain's answer to the request of the window with this id. */
+const answer = (id: string, response: Record<string, unknown>) => ({ type: 'control_response', response: { subtype: 'success', request_id: id, response } });
 
 describe('the chat window in the side bar', () => {
   it('is a page with its own script and styles, and a policy that lets nothing else in', async () => {
@@ -96,7 +108,6 @@ describe('the chat window in the side bar', () => {
   it('starts brain once the page is ready, in the project, connected to this window', async () => {
     const { page, brains, bridge, told } = await startChat();
     page.send({ type: 'ready' });
-    page.send({ type: 'ready' });
 
     expect(brains).toHaveLength(1);
     expect(brains[0]!.command).toBe('brain');
@@ -104,7 +115,7 @@ describe('the chat window in the side bar', () => {
     expect(brains[0]!.options.cwd).toBe(sandbox.work);
     expect(brains[0]!.options.env).toMatchObject({ BRAIN_IDE_PORT: String(bridge.port), PATH: 'somewhere' });
     expect(told('started')).toEqual([{ type: 'started', resumed: false, keep: false }]);
-    expect(told('selection')).toEqual([{ type: 'selection', label: undefined }, { type: 'selection', label: undefined }]);
+    expect(told('selection')).toEqual([{ type: 'selection', label: undefined }]);
   });
 
   it('passes on what brain writes, and the user messages and answers to brain', async () => {
@@ -230,11 +241,15 @@ describe('the chat window in the side bar', () => {
 
   it('tells the page when brain ends, with what it said on stderr, and starts it again on the same conversation', async () => {
     const { page, brains, last, told } = await startChat();
+    saveSession('conv-7');
     page.send({ type: 'ready' });
     last().write({ type: 'system', subtype: 'init', session_id: 'conv-7' });
     last().stderr.write('x'.repeat(5000));
     last().stderr.write('\nThe API key was refused.\n');
     await tick();
+    // "Start again" of an earlier end, clicked while brain runs, leaves it running.
+    page.send({ type: 'restart' });
+    expect(brains).toHaveLength(1);
     last().emit('close', 1);
     // A second end of the same process says nothing more.
     last().emit('close', 1);
@@ -323,6 +338,7 @@ describe('the chat window in the side bar', () => {
     page.send({ type: 'ready' });
     last().write({ type: 'system', subtype: 'init', session_id: '-y & calc' });
     await tick();
+    last().emit('close', 1);
     page.send({ type: 'restart' });
     expect(brains[1]!.args).toEqual(CHAT_FLAGS);
 
@@ -341,20 +357,159 @@ describe('the chat window in the side bar', () => {
     expect(started).toEqual([CHAT_FLAGS, [...CHAT_FLAGS, '--resume', 'conv-7']]);
   });
 
-  it('starts brain again with its conversation when the page loads again while brain runs', async () => {
+  it('shows a page that loads again in the middle of the work what brain finished, and what came of the turn that runs; brain goes on untouched', async () => {
+    const { page, brains, last, told, since } = await startChat();
+    page.send({ type: 'ready' });
+    const brain = last();
+    const init = { type: 'system', subtype: 'init', session_id: 'conv-9', model: 'm' };
+    brain.write(init);
+    // What a resumed brain held when it started is part of what it holds, not of a turn.
+    brain.write({ type: 'system', subtype: 'history', messages: [{ role: 'user', content: [{ type: 'text', text: 'earlier' }] }] });
+    page.send({ type: 'send', text: 'one', images: [] });
+    page.send({ type: 'send', text: 'two', images: [] });
+    const delta = (text: string) => ({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } });
+    brain.write(delta('Answer'));
+    brain.write({ type: 'assistant', message: { content: [{ type: 'text', text: 'Answer one.' }] } });
+    brain.write({ type: 'result', subtype: 'success' });
+    // The turn of "two": what streamed is kept until the whole message comes.
+    brain.write(delta('Let me'));
+    const looked = { type: 'assistant', message: { content: [{ type: 'text', text: 'Let me look.' }, { type: 'tool_use', id: 't1', name: 'shell', input: { command: 'ls' } }] } };
+    brain.write(looked);
+    const result = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'a.txt' }] } };
+    brain.write(result);
+    const summarized = { type: 'system', subtype: 'compact_boundary' };
+    brain.write(summarized);
+    const streaming = delta('Next');
+    brain.write(streaming);
+    const approval = { type: 'control_request', request_id: 'brain-1', request: { subtype: 'brain_choose', title: 'Run it?' } };
+    brain.write(approval);
+    brain.write({ type: 'control_request', request_id: 'brain-2', request: { subtype: 'brain_question' } });
+    brain.write({ type: 'control_cancel_request', request_id: 'brain-2' });
+    brain.write({ type: 'control_request', request_id: 'brain-3', request: { subtype: 'brain_question' } });
+    await tick();
+    page.send({ type: 'answer', id: 'brain-3', response: { answer: 'yes' } });
+    const before = page.posted.length;
+
+    // "Reload Webviews", twice in a row: each new page knows nothing; brain is asked what it holds.
+    page.send({ type: 'ready' });
+    page.send({ type: 'ready' });
+    await tick();
+    const asked = brain.received.filter((line) => line.type === 'control_request');
+    expect(asked.map((line) => line.request)).toEqual([{ subtype: 'brain_history' }, { subtype: 'brain_history' }]);
+    // What brain writes meanwhile is kept for the page, not passed on twice.
+    brain.write(streaming);
+    // The answer to the first page is for a page that is gone.
+    brain.write(answer(String(asked[0]!.request_id), { messages: ['stale'] }));
+    await tick();
+    expect(since(before)).toEqual([]);
+    const finished = [
+      { role: 'user', content: [{ type: 'text', text: 'one' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'Answer one.' }] },
+    ];
+    // The answer and the end of the turn come at once: the page is shown the turn as it was at the answer, then its end.
+    const end = { type: 'result', subtype: 'success' };
+    brain.stdout.write(`${JSON.stringify(answer(String(asked[1]!.request_id), { messages: finished }))}\n${JSON.stringify(end)}\n`);
+    await until(() => (told('line').at(-1)?.line as { type?: string } | undefined)?.type === 'result', 'the end of the turn');
+
+    expect(brains).toHaveLength(1);
+    expect(brain.killed).toBe(false);
+    expect(since(before)).toEqual([
+      { type: 'started', resumed: true, keep: false },
+      { type: 'line', line: init },
+      { type: 'line', line: { type: 'system', subtype: 'history', messages: [...finished, { role: 'user', content: [{ type: 'text', text: 'two' }] }] } },
+      { type: 'line', line: looked },
+      { type: 'line', line: result },
+      { type: 'line', line: summarized },
+      { type: 'line', line: streaming },
+      { type: 'line', line: streaming },
+      // The question brain still waits for; the one withdrawn and the one answered are over.
+      { type: 'line', line: approval },
+      { type: 'busy', count: 1 },
+      // From now on the page hears brain again.
+      { type: 'line', line: end },
+    ]);
+  });
+
+  it('shows a page that loads before brain held anything no history, and has no first line to show it yet', async () => {
+    const { page, last, told } = await startChat();
+    page.send({ type: 'ready' });
+    // A message of images alone has no words to show again.
+    page.send({ type: 'send', text: '', images: [{ data: 'AAAA', mediaType: 'image/png' }] });
+    page.send({ type: 'ready' });
+    await tick();
+    last().write(answer('vscode-1', { messages: [] }));
+    await until(() => told('busy').length === 1, 'the page to be told');
+    expect(told('line')).toEqual([]);
+    expect(told('started')).toEqual([
+      { type: 'started', resumed: false, keep: false },
+      { type: 'started', resumed: true, keep: false },
+    ]);
+    expect(told('busy')).toEqual([{ type: 'busy', count: 1 }]);
+  });
+
+  it('shows the end of a brain that ends while the page waits for what it holds, and starts none', async () => {
     const { page, brains, last, told } = await startChat();
     page.send({ type: 'ready' });
-    // Before brain named its conversation there is none to go on with: brain goes on, and its first line comes.
     page.send({ type: 'ready' });
+    await tick();
+    last().emit('close', 1);
+    await until(() => told('exited').length === 1, 'the end to be told');
     expect(brains).toHaveLength(1);
+    expect(told('busy')).toEqual([]);
+    expect(told('started')).toHaveLength(1);
+  });
+
+  it.each([
+    ['a saved conversation it goes on with', true, ['--resume', 'conv-9']],
+    ['a conversation never saved, which it starts anew', false, []],
+  ])('starts a brain older than the window again when the page loads again: %s', async (_, saved, resume) => {
+    const { page, brains, last, told } = await startChat();
+    if (saved) saveSession('conv-9');
+    page.send({ type: 'ready' });
     last().write({ type: 'system', subtype: 'init', session_id: 'conv-9' });
     await tick();
-    // "Reload Webviews": the new page knows nothing; brain starts again and shows it the conversation.
     page.send({ type: 'ready' });
-    expect(brains).toHaveLength(2);
+    await tick();
+    // It knows no such request.
+    last().write({ type: 'control_response', response: { subtype: 'error', request_id: 'vscode-1', error: 'Unknown control request "brain_history".' } });
+    await until(() => brains.length === 2, 'brain to start again');
     expect(brains[0]!.killed).toBe(true);
-    expect(brains[1]!.args).toEqual([...CHAT_FLAGS, '--resume', 'conv-9']);
-    expect(told('started').at(-1)).toEqual({ type: 'started', resumed: true, keep: false });
+    expect(brains[1]!.args).toEqual([...CHAT_FLAGS, ...resume]);
+    expect(told('started').at(-1)).toEqual({ type: 'started', resumed: saved, keep: false });
+  });
+
+  it('stops waiting for what brain holds when another brain is started meanwhile', async () => {
+    const { page, brains, last, told } = await startChat();
+    page.send({ type: 'ready' });
+    page.send({ type: 'ready' });
+    page.send({ type: 'newChat' });
+    last().write({ type: 'system', subtype: 'init', session_id: 'conv-new' });
+    await until(() => told('line').length === 1, 'the new brain to be heard');
+    brains[0]!.write(answer('vscode-1', { messages: ['old'] }));
+    await tick();
+    expect(told('busy')).toEqual([]);
+  });
+
+  it('keeps a conversation open in one chat window out of the others: two brains on it would overwrite each other', async () => {
+    const { fake, view, brains } = await startChat();
+    const right = fake.showView('brain.chatSecondary');
+    saveSession('conv-1');
+    saveSession('conv-2');
+    view.webview.send({ type: 'ready' });
+    right.webview.send({ type: 'ready' });
+    brains[0]!.write({ type: 'system', subtype: 'init', session_id: 'conv-1' });
+    await tick();
+    const told = (type: string) => right.webview.posted.filter((message) => (message as { type: string }).type === type) as Array<Record<string, unknown>>;
+    right.webview.send({ type: 'history' });
+    await until(() => told('history').length === 1, 'the list of conversations');
+    expect((told('history')[0]!.sessions as Array<{ id: string }>).map((session) => session.id)).toEqual(['conv-2']);
+    // Asked for it all the same, as a list shown before the other window took it.
+    right.webview.send({ type: 'resume', id: 'conv-1' });
+    expect(brains).toHaveLength(2);
+    // Once the other window's brain has ended, it is free.
+    brains[0]!.emit('close', 0);
+    right.webview.send({ type: 'resume', id: 'conv-1' });
+    expect(brains[2]!.args).toEqual([...CHAT_FLAGS, '--resume', 'conv-1']);
   });
 
   it('takes no notice of the pipe to brain breaking: the end of brain says it', async () => {
@@ -473,6 +628,16 @@ describe('what the page asks of the editor', () => {
     const offered = told('files')[2]!.files as string[];
     expect(offered).toHaveLength(30);
     expect(offered[0]).toBe('chat.ts');
+
+    // A search the editor cannot do gives the page nothing, and breaks nothing: the next one works.
+    const known = fake.files;
+    Object.defineProperty(fake, 'files', { configurable: true, get: () => { throw new Error('search failed'); } });
+    page.send({ type: 'findFiles', query: 'chat' });
+    await tick();
+    Object.defineProperty(fake, 'files', { configurable: true, writable: true, value: known });
+    page.send({ type: 'findFiles', query: 'chat' });
+    await until(() => told('files').length === 4, 'the page to be told');
+    expect(told('files')).toHaveLength(4);
   });
 
   it('opens the terminal the classic way', async () => {

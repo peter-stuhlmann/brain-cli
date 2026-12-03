@@ -194,7 +194,20 @@ function skillsIn(root: string, where: Pick<Skill, 'source' | 'pluginRoot'>, pro
  * Loads all skills. On the same name the user's own wins over the project's; the skills of
  * plugins carry the name of the plugin and so never collide with them.
  */
-export function loadSkills(cwd: string, plugins: SkillPlugin[] = [], claude: ClaudeFolders = {}): { skills: Skill[]; problems: string[] } {
+export function loadSkills(cwd: string, plugins: SkillPlugin[] = [], claude: ClaudeFolders = {}): FoundSkills {
+  return withPluginSkills(folderSkills(cwd, claude), plugins);
+}
+
+export interface FoundSkills {
+  skills: Skill[];
+  problems: string[];
+}
+
+/**
+ * The skills of the folders: of the project and of the user, Claude Code's and brain's own. They
+ * do not depend on the plugins, so they are known before the plugins of a session are.
+ */
+export function folderSkills(cwd: string, claude: ClaudeFolders = {}): FoundSkills {
   const problems: string[] = [];
   const byName = new Map<string, Skill>();
   // Those of Claude Code's folders first, so that brain's own of the same name win.
@@ -207,6 +220,13 @@ export function loadSkills(cwd: string, plugins: SkillPlugin[] = [], claude: Cla
   for (const [root, source] of places) {
     if (root) for (const skill of skillsIn(root, { source }, problems)) byName.set(skill.name, skill);
   }
+  return { skills: [...byName.values()], problems };
+}
+
+/** The skills of the folders together with those of the plugins, sorted by name. */
+export function withPluginSkills(found: FoundSkills, plugins: SkillPlugin[]): FoundSkills {
+  const problems = [...found.problems];
+  const byName = new Map(found.skills.map((skill) => [skill.name, skill]));
   for (const skill of pluginSkills(plugins, problems)) byName.set(skill.name, skill);
   return { skills: [...byName.values()].sort((a, b) => a.name.localeCompare(b.name)), problems };
 }
@@ -300,6 +320,12 @@ const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\
 
 /** Puts the arguments into the text of a skill. Without a place for them they are added at the end. */
 export function fillArguments(body: string, args: string, names: string[] = []): string {
+  const { text, placed } = placeArguments(body, args, names);
+  return !placed && args.trim() ? `${text}\n\nARGUMENTS: ${args.trim()}` : text;
+}
+
+/** Puts the arguments where `body` has a place for them, and says whether it had one. */
+function placeArguments(body: string, args: string, names: string[]): { text: string; placed: boolean } {
   const words = splitArguments(args);
   let placed = false;
   // A dollar sign after a backslash is meant as such.
@@ -312,7 +338,7 @@ export function fillArguments(body: string, args: string, names: string[] = []):
     out = out.replace(unlessEscaped(`\\$${escapeRegExp(name)}\\b`), () => ((placed = true), words[i] ?? ''));
   });
   out = out.replace(/\\\$/g, '$');
-  return !placed && args.trim() ? `${out}\n\nARGUMENTS: ${args.trim()}` : out;
+  return { text: out, placed };
 }
 
 /**
@@ -329,14 +355,21 @@ export async function renderSkill(skill: Skill, args: string, context: RenderCon
   };
   // Written for brain or for Claude Code: both prefixes name the same things.
   let out = skill.body.replace(/\$\{(?:BRAIN|CLAUDE)_([A-Z_]+)\}/g, (whole, key: string) => folders[key] ?? whole);
-  out = fillArguments(out, args, skill.argumentNames);
 
+  // The commands are those the skill's own text holds. They are taken out before the arguments go in:
+  // what the model passes as arguments must not become a command of its own.
   const commands: string[] = [];
   const mark = (command: string) => `\u0000${commands.push(command.trim()) - 1}\u0000`;
   out = out.replace(/^```!\s*\n([\s\S]*?)\n```\s*$/gm, (_whole, command: string) => mark(command));
   out = out.replace(/!`([^`\n]+)`/g, (_whole, command: string) => mark(command));
+  // Nor may the arguments name the place of a command's output.
+  const given = args.replace(/\u0000/g, '');
+  const filled = commands.map((command) => placeArguments(command, given, skill.argumentNames));
+  const text = placeArguments(out, given, skill.argumentNames);
+  out = text.placed || filled.some((command) => command.placed) || !given.trim() ? text.text : `${text.text}\n\nARGUMENTS: ${given.trim()}`;
+
   const outputs: string[] = [];
-  for (const command of commands) outputs.push(await context.run(command, INJECT_TIMEOUT_MS));
+  for (const command of filled) outputs.push(await context.run(command.text, INJECT_TIMEOUT_MS));
   return out.replace(/\u0000(\d+)\u0000/g, (whole, index: string) => outputs[Number(index)] ?? whole).trim();
 }
 

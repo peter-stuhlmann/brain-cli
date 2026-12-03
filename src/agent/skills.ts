@@ -1,7 +1,7 @@
 import { tool, wrapLanguageModel, type LanguageModel, type ToolSet } from 'ai';
 import { z } from 'zod';
 import { agentKind } from '../agents.js';
-import type { Approver } from '../approval.js';
+import { shellRequest, type Approver } from '../approval.js';
 import type { Effort } from '../config.js';
 import { describeCall } from '../display.js';
 import type { ModelChoice } from '../model-tiers.js';
@@ -36,7 +36,7 @@ export interface SkillCommandContext {
  */
 export async function runSkillCommand(command: string, timeoutMs: number, signal: AbortSignal | undefined, { approver, cwd, sandbox, noSkillCommands }: SkillCommandContext): Promise<string> {
   if (noSkillCommands) return '[The administrator does not let skills run commands, so this one was left out.]';
-  const why = approver.precheck({ kind: 'shell', subject: command, sandboxed: Boolean(sandbox) });
+  const why = approver.precheck(shellRequest(command, cwd, { sandboxed: Boolean(sandbox) }));
   if (why) throw new SkillError(`to prepare itself it runs the command "${command}", and ${why}. Allow the command (with --allow, or "allowed-tools" in the skill) and run the skill again.`);
   const result = await runShell(command, cwd, timeoutMs, signal, sandbox ? { wrap: sandbox.wrap } : {});
   if (result.timedOut) throw new SkillError(`its command "${command}" took too long.`);
@@ -103,16 +103,15 @@ export class SessionSkills {
     return this.host.session.skills.find((skill) => skill.name === name && skill.userInvocable);
   }
 
-  /** The text of a skill, ready to use. What the skill allows is in force while its commands run. */
+  /** The text of a skill, ready to use. What the skill allows is in force while its commands run, for them only. */
   async prepare(skill: Skill, args: string, signal?: AbortSignal): Promise<string> {
     const { approver, cwd, sandbox, noSkillCommands } = this.host.opts;
-    const release = approver.grant(skill.allowedRules);
     try {
-      return await renderSkill(skill, args, { cwd, sessionId: this.host.session.sessionId, run: (command, timeout) => runSkillCommand(command, timeout, signal, { approver, cwd, sandbox, noSkillCommands }) });
+      return await approver.withGrants(skill.allowedRules, () =>
+        renderSkill(skill, args, { cwd, sessionId: this.host.session.sessionId, run: (command, timeout) => runSkillCommand(command, timeout, signal, { approver, cwd, sandbox, noSkillCommands }) }),
+      );
     } catch (err) {
       throw new SkillError(`The skill /${skill.name} cannot be used: ${errorText(err)}`);
-    } finally {
-      release();
     }
   }
 
@@ -148,8 +147,8 @@ export class SessionSkills {
     }
     const task = this.taskOf(skill, content);
     if (skill.background) return this.host.tasks.startInBackground(task, skill.allowedRules);
-    const release = this.host.opts.approver.grant(skill.allowedRules);
-    return this.host.tasks.run(task, signal, 1).finally(release);
+    // What the skill allows holds for the sub-agent that works on it, not for others at work meanwhile.
+    return this.host.opts.approver.withGrants(skill.allowedRules, () => this.host.tasks.run(task, signal, 1));
   }
 
   /**
@@ -169,12 +168,10 @@ export class SessionSkills {
       return { done: true };
     }
     term.log(describeCall('task', task));
-    const release = approver.grant(skill.allowedRules);
     let report: string;
     try {
-      report = await this.host.tasks.run(task, signal, 1);
+      report = await approver.withGrants(skill.allowedRules, () => this.host.tasks.run(task, signal, 1));
     } finally {
-      release();
       term.stopSpinner();
     }
     term.out(report);

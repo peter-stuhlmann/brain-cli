@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { folderOf, MEMORY_BYTES, MEMORY_LINES, memoryDirFor, StandingInstructions, trustImports } from '../src/memory.js';
@@ -10,24 +10,56 @@ const scratch = useScratch('brain-cfg-memory-');
 function project(): string {
   const root = scratch.folder('project');
   mkdirSync(join(root, '.git'));
+  writeFileSync(join(root, '.git', 'HEAD'), 'ref: refs/heads/main\n');
   return root;
 }
 
 describe('memoryDirFor', () => {
-  it('names a folder after the project below the given base', () => {
-    const drive = process.platform === 'win32' ? `${resolve('/').slice(0, 1)}-` : '';
-    expect(memoryDirFor('/work/my app', '/base')).toBe(join('/base', `${drive}work-my app`, 'memory'));
+  const drive = process.platform === 'win32' ? `${resolve('/').slice(0, 1)}-` : '';
+
+  it('names a folder after the project below the given base, and notes there whose it is', () => {
+    const base = scratch.folder('base');
+    expect(memoryDirFor('/work/my app', base)).toBe(join(base, `${drive}work-my app`, 'memory'));
+    expect(readFileSync(join(base, `${drive}work-my app`, 'project'), 'utf8')).toBe(`${resolve('/work/my app')}\n`);
+    // The notes folder itself is made when the model first writes there.
+    expect(existsSync(join(base, `${drive}work-my app`, 'memory'))).toBe(false);
+    expect(memoryDirFor('/work/my app', base)).toBe(join(base, `${drive}work-my app`, 'memory'));
+  });
+
+  it('gives another project whose path comes to the same name a folder of its own', () => {
+    const base = scratch.folder('base');
+    const first = memoryDirFor('/a/b-c', base);
+    const second = memoryDirFor('/a-b/c', base);
+    expect(first).toBe(join(base, `${drive}a-b-c`, 'memory'));
+    expect(second).toMatch(new RegExp(`${drive}a-b-c-[0-9a-f]{8}[\\\\/]memory$`));
+    expect(memoryDirFor('/a-b/c', base)).toBe(second);
+    expect(memoryDirFor('/a/b-c', base)).toBe(first);
+  });
+
+  it('takes a path in other letter case for the same project on Windows only', () => {
+    const base = scratch.folder('base');
+    // The folder was claimed by the same path, written in other letters.
+    scratch.write(join('base', `${drive}Work-App`, 'project'), `${resolve('/Work/App').toUpperCase()}\n`);
+    expect(memoryDirFor('/Work/App', base, 'win32')).toBe(join(base, `${drive}Work-App`, 'memory'));
+    expect(memoryDirFor('/Work/App', base, 'linux')).toMatch(/Work-App-[0-9a-f]{8}[\\/]memory$/);
+  });
+
+  it('keeps the folder named after the project where brain\'s folder cannot be written', () => {
+    const blocked = scratch.write('a-file', 'x');
+    expect(memoryDirFor('/work/app', blocked)).toBe(join(blocked, `${drive}work-app`, 'memory'));
   });
 
   it('gives a worktree of brain the notes of its repository', () => {
+    const base = scratch.folder('base');
     const repository = join(scratch.root, 'repo');
-    expect(memoryDirFor(join(repository, '.brain', 'worktrees', 'feature'), '/base')).toBe(memoryDirFor(repository, '/base'));
-    expect(memoryDirFor(join(repository, '.brain', 'worktrees', 'feature', 'src'), '/base')).toBe(memoryDirFor(repository, '/base'));
+    expect(memoryDirFor(join(repository, '.brain', 'worktrees', 'feature'), base)).toBe(memoryDirFor(repository, base));
+    expect(memoryDirFor(join(repository, '.brain', 'worktrees', 'feature', 'src'), base)).toBe(memoryDirFor(repository, base));
   });
 
   it('calls the root of the disk "root", and is below the config folder by default', () => {
+    const base = scratch.folder('base');
     // On Windows the root of a disk keeps the letter of the drive.
-    expect(memoryDirFor('/', '/base')).toBe(join('/base', process.platform === 'win32' ? resolve('/').slice(0, 1) : 'root', 'memory'));
+    expect(memoryDirFor('/', base)).toBe(join(base, process.platform === 'win32' ? resolve('/').slice(0, 1) : 'root', 'memory'));
     expect(memoryDirFor('/work/app')).toBe(memoryDirFor('/work/app', join(scratch.config, 'projects')));
   });
 });

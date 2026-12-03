@@ -12,7 +12,6 @@ import { effectivePermissions, rules, type Policy } from './policy.js';
 import type { ProjectSettings } from './project.js';
 import { localSettingsFile, mergeSettings, projectSettingsFile, readSettingsFile, type Settings } from './settings.js';
 import type { Skill } from './skills.js';
-import { truncate } from './text.js';
 import { pc, theme, type Terminal } from './ui.js';
 
 /**
@@ -109,7 +108,7 @@ export async function askToAgree(term: Terminal, explain: string[], question: st
  * answer holds for exactly this version of the files. Without a terminal nobody can agree,
  * so it does not take effect.
  */
-export async function projectAgreement(project: ProjectSettings, cwd: string, term: Terminal, columns: number): Promise<boolean> {
+export async function projectAgreement(project: ProjectSettings, cwd: string, term: Terminal): Promise<boolean> {
   if (isProjectTrusted(cwd, project.hash, 'hooks')) return true;
   const hooks = HOOK_EVENTS.flatMap((event) => (project.hooks[event] ?? []).map((hook) => ({ event, hook })));
   const files = project.files.join(' and ');
@@ -124,13 +123,13 @@ export async function projectAgreement(project: ProjectSettings, cwd: string, te
     term.log(pc.yellow(`Skipping ${what.join(' and ')}: start brain interactively once to allow them.`));
     return false;
   }
-  const room = Math.max(20, columns - 6);
   const explain: string[] = [];
   if (hooks.length) {
     explain.push(`This folder defines hooks in ${pc.bold(files)}: commands that run on their own during the session.`);
     for (const { event, hook } of hooks) {
       const when = `${event}${hook.matcher && hook.matcher !== '*' ? ` (${hook.matcher})` : ''}`;
-      explain.push(`  ${theme.tool(when)}  ${pc.dim(truncate(describeHook(hook), room - when.length))}`);
+      // In full: the end of a command cut off could be the part that matters.
+      explain.push(`  ${theme.tool(when)}  ${pc.dim(describeHook(hook))}`);
     }
   }
   if (project.allow.length) explain.push(`${hooks.length ? 'It' : `This folder (${pc.bold(files)})`} wants these to happen without asking: ${theme.tool(project.allow.join(', '))}`);

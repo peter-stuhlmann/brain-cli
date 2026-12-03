@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { QUIET_GIT } from '../git-config.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -94,7 +95,8 @@ export async function* walk(root: string, maxFiles = 20000): AsyncGenerator<stri
  */
 export async function listFiles(root: string, maxFiles = 50_000, respectGitignore = true): Promise<string[]> {
   try {
-    const args = ['ls-files', '--cached', '--others', ...(respectGitignore ? ['--exclude-standard'] : []), '-z'];
+    // Listing starts nothing the repository's config names: it runs without a question, also in plan mode.
+    const args = [...QUIET_GIT, 'ls-files', '--cached', '--others', ...(respectGitignore ? ['--exclude-standard'] : []), '-z'];
     const { stdout } = await execFileAsync('git', args, {
       cwd: root,
       maxBuffer: 64 * 1024 * 1024,

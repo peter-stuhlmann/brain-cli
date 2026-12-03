@@ -10,8 +10,9 @@ import { isRecord } from './values.js';
  * From the program to brain:
  *   {"type":"control_request","request_id":"…","request":{"subtype":"interrupt"}}
  *     and the subtypes set_permission_mode {mode}, set_model {model}, brain_models, set_effort {effort},
- *     set_web {enabled}, brain_status, brain_record {action: start|stop|cancel}; set_model, set_effort,
- *     set_web and brain_status answer with the status (`SessionStatus`), brain_record stop with {text}
+ *     set_web {enabled}, brain_status, brain_history, brain_record {action: start|stop|cancel}; set_model,
+ *     set_effort, set_web and brain_status answer with the status (`SessionStatus`), brain_history with
+ *     {messages} as the "history" line holds them (for a window that loads again), brain_record stop with {text}
  *     initialize (as Claude Code's SDK starts) is answered with {}
  *   {"type":"control_response","response":{"subtype":"success","request_id":"brain-1","response":{…}}}
  *     the answer to a question of brain
@@ -133,6 +134,11 @@ export interface ControlTarget {
   /** Switches the web tools on or off. */
   setWeb(on: boolean): void;
   status(): SessionStatus;
+  /**
+   * The conversation as the "history" line gives it, up to the last "result" written: the turn that
+   * runs is left out, also when it is stored already, since the program has its lines and its end to come.
+   */
+  history(): unknown[];
   /** Starts recording from the microphone. Throws ControlError when nothing can record or write it down. */
   startRecording(): void;
   /** Ends the recording and gives what was said. */
@@ -166,6 +172,8 @@ export async function answerControl(request: Record<string, unknown>, target: Co
       return target.status();
     case 'brain_status':
       return target.status();
+    case 'brain_history':
+      return { messages: target.history() };
     case 'brain_record':
       if (request.action === 'start') {
         target.startRecording();
@@ -211,6 +219,9 @@ export class InputStream {
   private ended = false;
   private problem?: unknown;
   private wake?: () => void;
+  /** The program closed the stream: it has gone. */
+  private closed = false;
+  private closeListeners: Array<() => void> = [];
 
   constructor(
     input: NodeJS.ReadableStream,
@@ -218,7 +229,11 @@ export class InputStream {
   ) {
     const lines = createInterface({ input, crlfDelay: Infinity });
     lines.on('line', (line) => this.take(line));
-    lines.on('close', () => this.stop());
+    lines.on('close', () => {
+      this.closed = true;
+      this.stop();
+      for (const listener of this.closeListeners.splice(0)) listener();
+    });
   }
 
   /** From now on requests go to `handle`; those that came before go first. */
@@ -251,6 +266,15 @@ export class InputStream {
     this.ended = true;
     this.wake?.();
     this.handlers.ended();
+  }
+
+  /**
+   * Calls `listener` once the program closed the stream, now when it has already. A line that
+   * cannot be read ends the stream too, but the program is still there to be told so.
+   */
+  whenClosed(listener: () => void): void {
+    if (this.closed) listener();
+    else this.closeListeners.push(listener);
   }
 
   /** The next message; undefined at the end of the stream. Throws when the stream held a line that cannot be read. */

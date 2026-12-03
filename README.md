@@ -262,9 +262,11 @@ Du kannst jederzeit tippen, auch während das Modell arbeitet. Was du während e
 
 - **Eine Nachricht** bekommt das Modell nach seinem laufenden Schritt, also zum Beispiel direkt nach dem Befehl, der gerade läuft. Es arbeitet dann mit ihr weiter. So korrigierst du die Richtung, ohne abzubrechen.
 - **Ein `/`-Befehl** wartet, bis die Antwort fertig ist. Alles, was du danach eingibst, wartet ebenfalls, damit die Reihenfolge stimmt.
-- **Stoppst du** mit Esc, wird nichts Eingereihtes mehr gesendet. Es landet wieder in der Eingabezeile.
+- **Stoppst du** mit Esc, wird nichts Eingereihtes mehr gesendet. Es landet wieder in der Eingabezeile, jede Nachricht als eigene Zeile, vor dem, was du dort gerade schreibst.
 
-Erscheint eine Freigabe-Frage, während du gerade tippst, zählen deine Tasten nicht als Antwort: Die Buchstaben-Tasten (`y`, `n` …) sind kurz abgeschaltet, und Enter wirkt erst nach einem Moment.
+Erscheint eine Freigabe-Frage, während du gerade tippst oder eben abgeschickt hast, zählen deine Tasten nicht als Antwort: Die Buchstaben-Tasten (`y`, `n` …) sind abgeschaltet, solange du tippst, und Enter und Leertaste wirken erst nach einem Moment. Sobald du eine Pfeiltaste drückst, gilt jede Taste dem Menü. Eingefügter Text beantwortet ein Menü nie. Ctrl+C in einem Menü oder bei einer Rückfrage des Modells schließt die Frage und stoppt die Antwort; was du in der Eingabezeile angefangen hast, bleibt stehen.
+
+Stellt das Modell eine Rückfrage, während du schreibst, macht die Eingabezeile ihr Platz und kommt danach mit deinem Text zurück. Esc oder Ctrl+C lassen die Rückfrage unbeantwortet.
 
 ### Dateien erwähnen
 
@@ -294,7 +296,7 @@ Wie bei Claude Code: `/voice` schaltet die Spracheingabe ein, danach gilt auf ei
 
 - **Halten** (`/voice hold`, der Standard): Leertaste gedrückt halten, sprechen, loslassen.
 - **Antippen** (`/voice tap`): einmal Leertaste zum Starten, noch einmal zum Beenden.
-- **Esc** verwirft eine Aufnahme.
+- **Esc** oder **Ctrl+C** verwirft eine Aufnahme. Endet `brain`, endet auch eine laufende Aufnahme.
 
 Was du gesagt hast, steht danach in der Eingabezeile; mit `"voice": { "autoSubmit": true }` wird es gleich abgeschickt. `/voice off` schaltet ab. In einer Zeile, in der schon Text steht, tippt die Leertaste wie immer ein Leerzeichen. Die Taste lässt sich in der [Tastenbelegung](#tasten) als `voice:pushToTalk` ändern.
 
@@ -304,7 +306,7 @@ Was du gesagt hast, steht danach in der Eingabezeile; mit `"voice": { "autoSubmi
 
 ### Text einfügen
 
-Mehrzeiliger Text aus der Zwischenablage wird nicht abgeschickt, sondern erscheint als Platzhalter wie `[Pasted text #1 +12 lines]`. Du kannst davor und dahinter weiterschreiben; beim Absenden bekommt das Modell den vollständigen Text.
+Mehrzeiliger Text aus der Zwischenablage wird nicht abgeschickt, sondern erscheint als Platzhalter wie `[Pasted text #1 +12 lines]`. Du kannst davor und dahinter weiterschreiben; beim Absenden bekommt das Modell den vollständigen Text. Das gilt auch für die Antwort auf eine Rückfrage. Kommt das Ende eines Einfügens nicht an, nimmt `brain` nach einer Sekunde ohne weiteren Text das Bisherige als eingefügt; danach wirken die Tasten wieder.
 
 ### Darstellung
 
@@ -349,12 +351,13 @@ Shift+Tab wechselt den Modus der Reihe nach, `/mode <modus>` setzt ihn, `--mode 
 
 In der Schreibweise von Claude Code (`--permission-mode`, `"permissions": { "defaultMode": … }`) heißen die Modi `default`, `acceptEdits`, `plan`, `bypassPermissions` (wie `--yes`) und zusätzlich `dontAsk`: Was nicht durch eine Regel erlaubt ist, wird abgelehnt statt erfragt.
 
-**Auch im Modus `edits` fragt `brain`** vor Änderungen außerhalb des Projektordners, in den Ordnern `.git`, `.brain`, `.claude`, `.vscode`, `.idea` und `.husky` (was dort liegt, läuft oder wirkt später von selbst) und in `~/.brain`. Ein Link im Projekt, der nach draußen zeigt, zählt als draußen. So wird aus „Dateien ändern“ kein „Befehle ausführen“.
+**Auch im Modus `edits` fragt `brain`** vor Änderungen außerhalb des Projektordners, in den Ordnern `.git`, `.brain`, `.claude`, `.vscode`, `.idea` und `.husky` (was dort liegt, läuft oder wirkt später von selbst) und in `~/.brain`. Ein Link im Projekt, der nach draußen zeigt, zählt als draußen. So wird aus „Dateien ändern“ kein „Befehle ausführen“. In einem Worktree der Sitzung (`.brain/worktrees/<name>`) gilt dasselbe wie im Projekt: Seine Dateien ändert `brain` ohne Frage, seine Ordner `.git`, `.claude` und so weiter nicht.
 
 **Ohne Frage laufen** außerdem Befehle, die nur etwas anzeigen, etwa `git status`, `git diff`, `git log`, `ls`, `pwd` und `Get-Date`. Befehle mit `;`, `|`, `&&`, Umleitungen, Klammern oder Steuerzeichen (auch einem Wagenrücklauf, der in PowerShell Befehle trennt) zählen nie dazu. Ebenso wenig:
 - Befehle, die einen anderen Rechner ansprechen (`\\server\freigabe`),
 - `gci env:`, das alle Umgebungsvariablen samt Schlüsseln zeigt,
-- `git blame --contents`,
+- Befehle mit einem Pfad außerhalb des Projekts, auch als Wert einer Option (`ls ~/.ssh`, `dir C:\Users`, `gci -Path:..\..`, `git diff ../../.ssh/id_rsa a`, `git log -- /etc`): Wie die Lese-Tools fragen sie dort,
+- `git`-Befehle mit einer Option, die mehr tut (`--output`, `--no-index`, `--ext-diff`, `--textconv`, `--contents`), auch abgekürzt wie `--outp`,
 - `tree -o` und `file -C`, die eine Datei schreiben.
 
 In einem Repository, dessen eigene Git-Config Programme für lesende Befehle nennt (`core.fsmonitor`, `diff.external`, `textconv`, Filter, Pager), fragt `brain` auch vor `git status` und Ähnlichem. Ein solches Repository kommt etwa als Archiv mit seinem `.git`-Ordner.
@@ -408,9 +411,12 @@ brain --allow edit,"shell:npm test",web:docs.python.org
 - **Strenger:** Regeln unter `ask` und `deny` greifen auch in diesen Fällen:
   - für einen Befehl mitten in einer Kette (`cd x && git push`),
   - in Anführungszeichen (`sh -c 'rm -rf x'`),
-  - hinter `sudo`, `xargs` oder `timeout`,
+  - hinter `sudo`, `xargs`, `timeout`, `env` und ähnlichen, auch mit deren Optionen (`sudo -u root rm`, `timeout -s KILL 5 rm`),
+  - hinter einer Shell, die einen Befehl ausführt (`sh -c rm`, `bash -lc rm`, `cmd /c del`, `powershell -Command Remove-Item`),
+  - hinter den Optionen von Git (`git -C . push`),
+  - für das vorangestellte Programm selbst (`shell:sudo` trifft `sudo -u root ls`),
   - unabhängig von der Schreibweise des Programms (`\rm`, `/bin/rm`, `rm.exe`),
-  - für Unterdomains (`web:example.com` trifft auch `docs.example.com`).
+  - für Unterdomains (`web:example.com` trifft auch `docs.example.com`), mit Port (`example.com:8443`) und mit abschließendem Punkt (`example.com.`).
 
   Sie dürfen auch länger sein: `shell:git push --force` trifft nur das.
 - **Kein Schutz:** Gegen ein Modell, das es darauf anlegt, helfen Regeln nicht: Ein Befehl lässt sich in einem Skript verstecken. Dafür ist die [Sandbox](#sandbox) da.
@@ -496,7 +502,7 @@ Das Modell kann auch selbst planen:
 - **`cron_create`** mit einem Cron-Ausdruck in Ortszeit (`*/10 * * * *`, `0 9 * * 1-5`), einmalig oder wiederholt. Wiederholte Aufträge enden nach sieben Tagen. Mit `durable` überdauern sie einen Neustart; sie stehen dann in `~/.brain/projects/<projekt>/scheduled.json`.
 - **`schedule_wakeup`** für ein einmaliges „schau in fünf Minuten noch mal“, nach einer bis 60 Minuten.
 
-Geplante Prompts werden gesendet, wenn gerade nichts läuft. Ein Auftrag, den das Modell plant, geht nur als Text an das Modell: Ein `!befehl` darin läuft nicht, und von den `/`-Befehlen laufen nur Skills und Prompts von MCP-Servern, nicht etwa `/yes` oder `/config`. Dasselbe gilt für den `initialPrompt` eines Agents. Nur was du mit `/loop` selbst planst, läuft wie getippt.
+Geplante Prompts werden gesendet, wenn gerade nichts läuft. Ein Auftrag, den das Modell plant, geht nur als Text an das Modell: Ein `!befehl` darin läuft nicht, und von den `/`-Befehlen laufen nur Prompts von MCP-Servern und Skills, die auch das Modell laden darf (nicht solche mit `disable-model-invocation`), nicht etwa `/yes` oder `/config`. Dasselbe gilt für den `initialPrompt` eines Agents. Nur was du mit `/loop` selbst planst, läuft wie getippt.
 
 ## Tools, Unter-Agenten und Worktrees
 
@@ -526,9 +532,10 @@ Geplante Prompts werden gesendet, wenn gerade nichts läuft. Ein Auftrag, den da
 | `mcp__<server>__<tool>` | Tools aus [MCP-Servern](#mcp-server) | ja |
 | `list_mcp_resources`, `read_mcp_resource` | Ressourcen von MCP-Servern auflisten und lesen | nur das Lesen, wie ein Aufruf dieses Servers |
 
-- **Shell:** Unter Windows läuft Windows PowerShell (`powershell.exe`), unter macOS und Linux `sh`. Jeder Aufruf startet eine frische Shell. Ein Befehl wird nach zwei Minuten abgebrochen; das Modell kann bis zu zehn Minuten verlangen. Dauerläufer wie ein Dev-Server starten im Hintergrund. Ein gestoppter Befehl (Esc, Zeitlimit) endet mit allem, was er gestartet hat; was danach noch seine Ausgabe offen hält, wartet `brain` höchstens eine Sekunde ab. Endet `brain`, auch durch SIGTERM oder ein geschlossenes Terminal (SIGHUP), enden die Befehle im Hintergrund mit.
-- **Suche:** `glob` und `grep` lassen in einem Git-Repository alles aus, was `.gitignore` ausschließt.
-- **Schutz beim Ändern:** Eine vorhandene Datei muss das Modell gelesen haben, bevor es sie ändert. Hat sie sich seitdem auf der Platte geändert, wird die Änderung abgelehnt, damit deine eigenen Bearbeitungen nicht überschrieben werden.
+- **Shell:** Unter Windows läuft Windows PowerShell (`powershell.exe`), unter macOS und Linux `sh`. Jeder Aufruf startet eine frische Shell. Ein Befehl wird nach zwei Minuten abgebrochen; das Modell kann bis zu zehn Minuten verlangen. Dauerläufer wie ein Dev-Server starten im Hintergrund. Ein gestoppter Befehl (Esc, Zeitlimit) endet mit allem, was er gestartet hat; was danach noch seine Ausgabe offen hält, wartet `brain` höchstens eine Sekunde ab. Endet `brain`, auch durch SIGTERM, SIGINT von außen (`kill -INT`) oder ein geschlossenes Terminal (SIGHUP), enden die Befehle im Hintergrund mit, und das Terminal wird wieder so eingestellt, wie es vorher war.
+- **Suche:** `glob` und `grep` lassen in einem Git-Repository alles aus, was `.gitignore` ausschließt. `grep` durchsucht nur Dateien, die wirklich im durchsuchten Ordner liegen: Einem Link, der hinausführt, folgt es nicht.
+- **Andere Rechner:** Vor einem Pfad auf einem anderen Rechner (`\\server\freigabe` unter Windows) fragt `brain`, bevor es ihn auch nur ansieht, beim Lesen wie beim Schreiben. Schon das Nachsehen meldet dich dort mit deinem Windows-Konto an.
+- **Schutz beim Ändern:** Eine vorhandene Datei muss das Modell gelesen haben, bevor es sie ändert. Hat sie sich seitdem auf der Platte geändert, wird die Änderung abgelehnt, damit deine eigenen Bearbeitungen nicht überschrieben werden. Das gilt auch, wenn sie sich ändert, während die Frage nach der Änderung offen ist. Hältst du die Antwort an (Esc), während eine Frage offen ist, wird nichts mehr geschrieben.
 - **Probleme nach Änderungen:** Gibt es einen Sprachserver für die Datei, erfährt das Modell nach jeder Änderung die Fehler und Warnungen, die er meldet.
 - **PDF:** Bis zehn Seiten liest `read_file` alles, sonst höchstens 20 Seiten je Aufruf. Seiten ohne Text (Scans) bekommt das Modell als Bild, wenn `pdftoppm` (Poppler) installiert ist.
 - **Schleifen:** Macht das Modell dreimal hintereinander genau denselben Aufruf mit demselben Ergebnis, wird ein vierter abgelehnt. Ausgenommen ist `shell_output`, mit dem es einen Hintergrundbefehl abfragt.
@@ -536,7 +543,7 @@ Geplante Prompts werden gesendet, wenn gerade nichts läuft. Ein Auftrag, den da
 
 ### Web
 
-- **`web_fetch`** ruft eine Adresse ab und wandelt HTML in lesbaren Text um. Lange Seiten kommen in Stücken von 30000 Zeichen. Weiterleitungen folgt es nur auf demselben Host (mit oder ohne `www.`). Führt eine auf einen anderen Host, erfährt das Modell die neue Adresse und muss sie selbst abrufen. Dafür fragt `brain` erneut, und Regeln wie `deny: ["web:localhost"]` lassen sich so nicht über eine Weiterleitung umgehen.
+- **`web_fetch`** ruft eine Adresse ab und wandelt HTML in lesbaren Text um. Eine Adresse ohne Schema, auch `localhost:3000/api`, gilt als `https`. Lange Seiten kommen in Stücken von 30000 Zeichen. Weiterleitungen folgt es nur auf demselben Host (mit oder ohne `www.`). Führt eine auf einen anderen Host, erfährt das Modell die neue Adresse und muss sie selbst abrufen. Dafür fragt `brain` erneut, und Regeln wie `deny: ["web:localhost"]` lassen sich so nicht über eine Weiterleitung umgehen.
 - **`web_search`** sucht ohne Einrichtung über die HTML-Seite von DuckDuckGo. Das ist keine offizielle Schnittstelle und kann automatische Anfragen ablehnen.
 
 Für verlässliche Suche trägst du in der Config einen Dienst mit API-Key ein:
@@ -622,7 +629,7 @@ Der Block zwischen den beiden Zeilen `---` am Anfang ist der *Kopf* der Datei. D
 | `skills` | Skills, deren Anweisungen er von Anfang an bekommt |
 | `mcpServers` | MCP-Server nur für ihn: Namen konfigurierter Server oder eigene Definitionen |
 | `hooks` | Hooks, die gelten, solange er arbeitet; `Stop` heißt bei ihm `SubagentStop` |
-| `memory` | er führt eigene Notizen und bekommt bei jedem Start die ersten 200 Zeilen (höchstens 25 KB) seiner `MEMORY.md`: `user` in `~/.brain/agent-memory/<name>/`, `project` in `.brain/agent-memory/<name>/`, `local` in `.brain/agent-memory-local/<name>/` (nicht einchecken) |
+| `memory` | er führt eigene Notizen und bekommt bei jedem Start die ersten 200 Zeilen (höchstens 25 KB) seiner `MEMORY.md`: `user` in `~/.brain/agent-memory/<name>/`, `project` in `.brain/agent-memory/<name>/`, `local` in `.brain/agent-memory-local/<name>/` (nicht einchecken). Dorthin schreibt er ohne Frage, außer eine Regel unter `deny` verbietet es oder ein Link auf dem Weg dorthin führt woandershin |
 | `effort` | wie gründlich sein Modell nachdenkt |
 | `color` | Farbe seines Namens in der Anzeige |
 | `initialPrompt` | mit `--agent`: die erste Nachricht der Sitzung |
@@ -649,6 +656,7 @@ brain -w feature --continue  # später dort weitermachen
 - **Am Ende der Sitzung:** Ein Worktree ohne Namen und ohne Änderungen verschwindet von selbst. Sonst fragt `brain`, ob er bleiben soll. Entfernen löscht Ordner und Branch.
 - **Einmal-Modus:** `brain -p … -w name` fragt nicht und räumt nicht auf; am Ende steht, wo die Arbeit liegt.
 - **Das Modell selbst** verlegt die Sitzung mit `enter_worktree` in einen Worktree und mit `exit_worktree` zurück; für Unter-Agenten gibt es `isolation: worktree`.
+- **Programme des Repositorys:** Seine Git-Hooks (`post-checkout` und andere) laufen bei `brain`s eigenen Git-Aufrufen nie, auch nicht beim Anlegen und Entfernen eines Worktrees. Nennt die Git-Config des Repositorys Programme, die das Auschecken startet (Filter wie `filter.x.smudge`), fragt `brain` vor einem Worktree, den das Modell will; einen, den du mit `--worktree` verlangst, legt es ohne Frage an.
 - **Andere Versionsverwaltung:** Die [Hooks](#hooks) `WorktreeCreate` und `WorktreeRemove` ersetzen die Git-Befehle, wenn ein Worktree entsteht oder entfernt wird: für `--worktree`, für `enter_worktree` und für Unter-Agenten mit `isolation: worktree`.
 
 Der Ordner `.brain/worktrees` wird von selbst aus der Versionsverwaltung herausgehalten.
@@ -675,7 +683,7 @@ In Markdown-Dateien hinterlegst du Anweisungen, die das Modell vor jedem Gesprä
 
 ### Notizen des Modells
 
-Das Modell führt für jedes Projekt eigene Notizen in `~/.brain/projects/<projekt>/memory/`. Die Datei `MEMORY.md` dort bekommt es zu Beginn jeder Sitzung (die ersten 200 Zeilen, höchstens 25 KB). In diesen Ordner darf es ohne Freigabe schreiben.
+Das Modell führt für jedes Projekt eigene Notizen in `~/.brain/projects/<projekt>/memory/`. Die Datei `MEMORY.md` dort bekommt es zu Beginn jeder Sitzung (die ersten 200 Zeilen, höchstens 25 KB). In diesen Ordner darf es ohne Freigabe schreiben. Ergeben zwei Projektpfade denselben Ordnernamen (`/a/b-c` und `/a-b/c`), bekommt das zweite Projekt einen eigenen Ordner mit angehängter Kennung; die Datei `project` im Ordner nennt das Projekt, dem er gehört.
 
 Sag ihm „merk dir …“, dann schreibt es das auf. `"autoMemoryDirectory"` in der Config verlegt den Ordner (aus den Einstellungen eines Projekts gilt es nie), `"autoMemoryEnabled": false` schaltet die Notizen ab.
 
@@ -729,7 +737,7 @@ Bei gleichem Namen gilt dein eigener Skill vor dem des Projekts, und ein Skill v
 | `when_to_use` | wird an die Beschreibung angehängt |
 | `argument-hint` | Hinweis auf die Argumente, erscheint beim Tippen |
 | `arguments` | Namen für die Argumente der Reihe nach; im Text stehen sie als `$name` |
-| `allowed-tools` | was während der Antwort, die den Skill benutzt, ohne Frage geschehen darf, als [Regeln](#regeln) oder in der Schreibweise von Claude Code (`Bash(git log:*)`, `Edit`) |
+| `allowed-tools` | was während der Antwort, die den Skill benutzt, ohne Frage geschehen darf, als [Regeln](#regeln) oder in der Schreibweise von Claude Code (`Bash(git log:*)`, `Edit`). Läuft der Skill in einem Unter-Agenten (`context: fork`), gilt es nur für diesen, nicht für andere, die gleichzeitig arbeiten |
 | `disallowed-tools` (auch `disallowedTools`) | Tools, die während dieser Antwort nicht angeboten werden |
 | `disable-model-invocation` | `true`: nur du führst ihn aus, das Modell lädt ihn nicht |
 | `user-invocable` | `false`: nur das Modell lädt ihn, er ist kein Befehl |
@@ -742,7 +750,7 @@ Bei gleichem Namen gilt dein eigener Skill vor dem des Projekts, und ein Skill v
 
 **Platzhalter im Text:** `$ARGUMENTS` steht für alles hinter dem Namen, `$0`, `$1`, … für einzelne Argumente. Ohne solche Platzhalter werden die Argumente am Ende angehängt. `${CLAUDE_SKILL_DIR}` ist der Ordner des Skills, `${CLAUDE_PROJECT_DIR}` der Projektordner; statt `CLAUDE_` geht auch `BRAIN_`. Ein `\$` bleibt ein Dollarzeichen.
 
-**Befehle im Skill-Text:** `` !`befehl` `` (oder ein Codeblock, der mit ```` ```! ```` beginnt) wird ausgeführt, bevor das Modell den Text bekommt, und durch seine Ausgabe ersetzt. Dabei kann niemand gefragt werden. Der Befehl läuft deshalb nur, wenn er schon erlaubt ist: durch eine Regel, durch `allowed-tools` des Skills oder weil er nur etwas anzeigt. Sonst wird der Skill nicht benutzt, und `brain` sagt, welcher Befehl fehlt.
+**Befehle im Skill-Text:** `` !`befehl` `` (oder ein Codeblock, der mit ```` ```! ```` beginnt) wird ausgeführt, bevor das Modell den Text bekommt, und durch seine Ausgabe ersetzt. Dabei kann niemand gefragt werden. Der Befehl läuft deshalb nur, wenn er schon erlaubt ist: durch eine Regel, durch `allowed-tools` des Skills oder weil er nur etwas anzeigt. Sonst wird der Skill nicht benutzt, und `brain` sagt, welcher Befehl fehlt. Argumente (`$ARGUMENTS`, `$0`, `$name`) werden auch in diese Befehle eingesetzt; ein Argument wird aber nie selbst zum Befehl.
 
 **Was ein Projekt-Skill sich selbst erlaubt** (`allowed-tools`), gilt erst, nachdem du dem einmal zugestimmt hast, siehe [Einstellungen eines Projekts](#einstellungen-eines-projekts). `/skills` zeigt alle Skills mit Herkunft und Freigaben; `/reload-skills` liest sie neu ein, ohne die Sitzung zu beenden.
 
@@ -789,14 +797,14 @@ brain --plugin-url https://example.com/x.zip    # ein Archiv aus dem Web für di
 
 Weitere Befehle: `brain plugin details <name>` (auch `info`), `brain plugin validate <ordner> [--strict]`, `brain plugin marketplace list|update [name]|remove <name> [--plugins]`. Bei Git-Adressen und GitHub wählt `#branch-oder-tag` einen Stand. Änderungen gelten ab der nächsten Sitzung; in einer laufenden zeigt `/plugins`, was geladen ist, und `/reload-plugins` liest die Plugins neu ein.
 
-- **Quellen im Marktplatz:** ein Ordner im Marktplatz, ein Git-Repository (auch ein Unterordner davon), GitHub, ein Archiv über `https` (mit `sha256`, das stimmen muss) oder ein npm-Paket (`package`, `version`, `registry`; nur das Paket selbst, ohne Abhängigkeiten, und seine Skripte laufen nie). Archive dürfen höchstens 200 MB groß sein und nichts außerhalb ihres Ordners schreiben. Quellen, die beim Installieren ein Programm des Marktplatzes ausführen würden, lehnt `brain` ab.
-- **Für wen:** `--scope user` (Standard) gilt für dich überall. `project` trägt das Plugin in `.brain/settings.json` ein (`enabledPlugins`, dazu der Marktplatz unter `extraKnownMarketplaces`), damit alle im Projekt es bekommen. `local` trägt es in `.brain/settings.local.json` ein, nur für dich in diesem Projekt. `--scope` gilt für `install`, `uninstall`, `enable` und `disable`. Was ein Projekt ein- oder ausschaltet, gilt dort vor deiner eigenen Wahl.
+- **Quellen im Marktplatz:** ein Ordner im Marktplatz, ein Git-Repository (auch ein Unterordner davon), GitHub, ein Archiv über `https` (mit `sha256`, das stimmen muss) oder ein npm-Paket (`package`, `version`, `registry`; nur das Paket selbst, ohne Abhängigkeiten, und seine Skripte laufen nie). Archive dürfen höchstens 200 MB groß sein und nichts außerhalb ihres Ordners schreiben. Pakete einer Registry, die über `https` erreicht wird, kommen nur über `https`. Links in einem Plugin ersetzt `brain` beim Kopieren durch das, worauf sie zeigen, aber nur, wenn das im Marktplatz oder Repository liegt; ein Link nach draußen oder ins Leere bricht die Installation ab, damit keine deiner Dateien als Teil des Plugins gilt. Quellen, die beim Installieren ein Programm des Marktplatzes ausführen würden, lehnt `brain` ab.
+- **Für wen:** `--scope user` (Standard) gilt für dich überall. `project` trägt das Plugin in `.brain/settings.json` ein (`enabledPlugins`, dazu der Marktplatz unter `extraKnownMarketplaces`), damit alle im Projekt es bekommen. `local` trägt es in `.brain/settings.local.json` ein, nur für dich in diesem Projekt. `--scope` gilt für `install`, `uninstall`, `enable` und `disable`. Was ein Projekt ein- oder ausschaltet, gilt dort vor deiner eigenen Wahl. Ausschalten gilt sofort; ein Plugin, das ein Projekt einschaltet, läuft dort erst, wenn du dem Projekt [zugestimmt](#einstellungen-eines-projekts) hast, denn seine Hooks und MCP-Server laufen ohne Frage. Mit `--setting-sources` zählen nur die genannten der beiden Dateien.
 - **Fragen:** `userConfig` im Manifest stellt beim Installieren Fragen. Die Antworten stehen als `${user_config.name}` in Skills und Unter-Agenten des Plugins (geheime Antworten nicht), in MCP- und LSP-Einstellungen und in den `args` von Hooks – nicht in der Befehlszeile eines Hooks; ein solcher Hook wird nicht geladen. Programme des Plugins lesen die Antworten als `CLAUDE_PLUGIN_OPTION_NAME` (auch `BRAIN_PLUGIN_OPTION_NAME`). Antworten, die als geheim markiert sind, liegen in `~/.brain/plugins/secrets.json`, nur für dich lesbar (unter Windows ohne diesen Schutz).
 - **Abhängigkeiten:** `dependencies` im Manifest installiert die nötigen Plugins mit; fehlt eines, wird das abhängige nicht geladen.
 - **Vertrauen:** Die Hooks und MCP-Server eines Plugins laufen ohne Frage. Installiere nur, was du kennst. `brain plugin validate <ordner>` zeigt jedes Problem und wie viel ein Plugin mitbringt.
-- **Platzhalter:** `${CLAUDE_PLUGIN_ROOT}` (der Ordner des Plugins) und `${CLAUDE_PLUGIN_DATA}` (ein Ordner für seine Daten, `~/.brain/plugins/data/<name>/`) werden in Hooks, MCP- und LSP-Einstellungen und Skills eingesetzt; statt `CLAUDE_` geht auch `BRAIN_`.
+- **Platzhalter:** `${CLAUDE_PLUGIN_ROOT}` (der Ordner des Plugins) und `${CLAUDE_PLUGIN_DATA}` (ein Ordner für seine Daten, `~/.brain/plugins/data/<name@marktplatz>/`, damit gleichnamige Plugins aus zwei Marktplätzen getrennte Daten haben) werden in Hooks, MCP- und LSP-Einstellungen und Skills eingesetzt; statt `CLAUDE_` geht auch `BRAIN_`. In die Befehlszeile eines Hooks schreibt `brain` nicht den Ordner selbst, sondern die Umgebungsvariable, die ihn enthält (`${CLAUDE_PLUGIN_ROOT}`, in PowerShell `${env:CLAUDE_PLUGIN_ROOT}`). So setzt die Shell den Ordner als Wort ein und führt nichts aus, was in seinem Namen steht. Zwischen einfachen Anführungszeichen setzt die Shell deshalb nichts ein.
 - **Übersetzung:** Tool-Namen von Claude Code werden in Unter-Agenten, Hooks und `allowed-tools` übersetzt. Hooks laufen aber in der Shell von `brain` (unter Windows PowerShell) und bekommen die Ereignisdaten von `brain`. Als Bash-Skript geschriebene Hooks laufen unter Windows deshalb meist nur mit `"shell": "bash"`, und nur wenn Bash installiert ist.
-- **Administrator:** Nennt er mit `strictKnownMarketplaces` die erlaubten Marktplätze, kommen Plugins nur aus ihnen; direkte Installationen und `--plugin-url` sind dann abgeschaltet.
+- **Administrator:** Nennt er mit `strictKnownMarketplaces` die erlaubten Marktplätze, kommen Plugins nur aus ihnen; direkte Installationen und `--plugin-url` sind dann abgeschaltet. Das gilt auch für Marktplätze, die schon vorher hinzugefügt wurden, und für Updates: Aus einem Marktplatz, der nicht mehr erlaubt ist, wird nichts installiert oder aktualisiert, und `brain plugin marketplace update` lässt ihn aus.
 
 ### MCP-Server
 
@@ -820,8 +828,10 @@ brain mcp remove files
 
 - **Geheimnisse:** In Werten steht `${NAME}` für eine Umgebungsvariable, die erst beim Start des Servers eingesetzt wird. So muss kein Token in der Config stehen. Schreib den Wert in einfache Anführungszeichen wie im Beispiel, sonst setzt die Shell die Variable schon beim Anlegen ein, und der Token landet doch in der Config.
 - **Prüfung:** `brain mcp add` verbindet sich sofort einmal und meldet, wie viele Tools der Server anbietet. `brain mcp list` startet die Server einer `.mcp.json` erst, wenn du ihr in einer Sitzung zugestimmt hast, und keinen, den der Administrator nicht erlaubt; bis dahin nennt es sie nur.
-- **Anmeldung im Browser:** Verlangt ein Server eine Anmeldung (OAuth), öffnet `brain mcp add` oder `brain mcp login <name>` die Anmeldeseite im Browser und wartet, bis du dort fertig bist. Die Anmeldung liegt danach in `~/.brain/mcp-auth.json` und wird von selbst erneuert. Ohne Browser auf dem Rechner zeigt `BRAIN_NO_BROWSER=1 brain mcp login <name>` nur die Adresse an.
-- **Projekt-Server:** Liegt im Ordner eine `.mcp.json` im üblichen Format (`{ "mcpServers": { … } }`), fragt `brain` beim Start einmal, ob es diese Server starten darf. Die Zustimmung gilt für genau diese Fassung der Datei. Ohne Terminal werden nicht bestätigte Projekt-Server übersprungen.
+- **Anmeldung im Browser:** Verlangt ein Server eine Anmeldung (OAuth), öffnet `brain mcp add` oder `brain mcp login <name>` die Anmeldeseite im Browser und wartet, bis du dort fertig bist. Die Anmeldung liegt danach in `~/.brain/mcp-auth.json` und wird von selbst erneuert, auch wenn mehrere Sitzungen sie gleichzeitig nutzen. Ohne Browser auf dem Rechner zeigt `BRAIN_NO_BROWSER=1 brain mcp login <name>` nur die Adresse an.
+- **Projekt-Server:** Liegt im Ordner eine `.mcp.json` im üblichen Format (`{ "mcpServers": { … } }`), fragt `brain` beim Start einmal, ob es diese Server starten darf. Die Frage zeigt jeden Server ungekürzt: das Programm mit allen Argumenten oder die Adresse, seine Umgebungsvariablen und Header und welche deiner Umgebungsvariablen er über `${NAME}` bekommt. Die Zustimmung gilt für genau diese Fassung der Datei. Ohne Terminal werden nicht bestätigte Projekt-Server übersprungen.
+- **Tool-Namen:** Ein Tool heißt `mcp__<server>__<tool>`, gekürzt auf 64 Zeichen. Ergäbe das für zwei Tools denselben Namen, bekommt das zweite eine Prüfsumme angehängt; ein Tool, das ein Server doppelt anbietet, gibt es einmal.
+- **Ende:** Endet die Sitzung oder wird ein Server abgeschaltet, endet sein Programm mit allem, was es gestartet hat. Was auf die Bitte zu enden (SIGTERM) nach drei Sekunden nicht reagiert, wird hart beendet (SIGKILL); unter Windows endet alles sofort.
 - **Freigaben:** Jeder MCP-Aufruf braucht eine Freigabe, bis du das Tool oder den Server erlaubst (`--allow mcp:server`). Im Planmodus laufen nur Tools, die der Server als rein lesend kennzeichnet.
 - **Bilder:** Liefert ein Tool ein Bild zurück, etwa einen Screenshot, bekommt das Modell es zu sehen: PNG, JPG, GIF und WebP bis 5 MB, höchstens fünf je Aufruf. Ruft ein Unter-Agent das Tool auf, sieht nur er das Bild.
 - **In der Sitzung:** `/mcp` zeigt die verbundenen Server, `/mcp <server>` ihre Tools, Ressourcen und Prompts; `/mcp reconnect|enable|disable <server>` verwaltet einen. `--no-mcp` startet ohne MCP-Server.
@@ -948,9 +958,9 @@ Die Erweiterung in [`vscode-extension/`](vscode-extension/README.md) verbindet V
     - **Daneben** stehen die Datei und die Zeilen, die du markiert hast.
     - **Was das Modell nicht kann, bietet das Fenster nicht an.** Liest es keine Bilder (laut `brain config check`), werden eingefügte oder hochgeladene Bilder nicht angehängt. Das Fenster sagt das dann. Das Mikrofon erscheint nur, wenn ein Modell Sprache aufschreiben kann (`models.voice` oder ein Modell, das Audio versteht) und etwas auf dem Rechner aufnehmen kann. Den Web-Schalter gibt es nur, wenn die Web-Werkzeuge nicht abgeschaltet sind.
   - **Oben:** Hier liegen frühere Gespräche dieses Ordners zum Fortsetzen, ein neues Gespräch und „in einem Terminal öffnen“. *brain: Open chat in new tab* (auch über das Symbol in der Titelleiste der Ansicht) öffnet einen weiteren Chat als Tab im Editor.
-  - **Was dahinter läuft:** Jedes Chat-Fenster startet sein eigenes `brain` mit `--input-format stream-json --output-format stream-json --remote-questions` (siehe [Skripte und Automatisierung](#skripte-und-automatisierung)), im ersten Ordner des Fensters und mit diesem Fenster verbunden. Endet `brain` mit einem Fehler, zeigt das Fenster, was `brain` dazu gesagt hat, und bietet an, das Gespräch neu zu starten.
+  - **Was dahinter läuft:** Jedes Chat-Fenster startet sein eigenes `brain` mit `--input-format stream-json --output-format stream-json --remote-questions` (siehe [Skripte und Automatisierung](#skripte-und-automatisierung)), im ersten Ordner des Fensters und mit diesem Fenster verbunden. Endet `brain` mit einem Fehler, zeigt das Fenster, was `brain` dazu gesagt hat, und bietet an, das Gespräch neu zu starten. Lädt das Fenster neu, läuft `brain` weiter, auch mitten in einer Antwort, und das Fenster zeigt das Gespräch wieder (über `brain_history`). Ein Gespräch, das in einem anderen Chat-Fenster offen ist, wird nicht zum Fortsetzen angeboten.
 - **Auswahl:** Das Modell sieht, welche Datei offen ist und was du markiert hast; im Terminal steht unter der Eingabe dann etwa „⧉ 12 lines selected in app.ts“.
-- **Änderungen:** Dateiänderungen erscheinen im Diff-Editor von VS Code. Dort nimmst du sie mit den Knöpfen „Accept change“ oder „Reject change“ an oder lehnst sie ab.
+- **Änderungen:** Dateiänderungen erscheinen im Diff-Editor von VS Code. Dort nimmst du sie mit den Knöpfen „Accept change“ oder „Reject change“ an oder lehnst sie ab. Hältst du die Antwort an (Esc), wird die Änderung nicht mehr geschrieben, auch wenn du danach noch „Accept change“ drückst.
 - **Probleme:** Das Tool `ide_diagnostics` liefert die Probleme, die VS Code anzeigt.
 - **Befehle:** „brain: Start in terminal“ (Ctrl+Alt+Shift+B, auf dem Mac Cmd+Alt+Shift+B) startet `brain` im Terminal von VS Code und verbindet es. „brain: Insert file reference“ fügt `@datei#L10-20` für die Markierung ein. Die Einstellung `brain.command` legt fest, welcher Befehl gestartet wird, falls `brain` nicht im `PATH` liegt.
 
@@ -1037,11 +1047,12 @@ Die Hooks laufen zusätzlich zu denen aus der Config; derselbe Hook an mehreren 
 - Hooks führen Befehle aus, und Regeln unter `allow` schalten Freigaben ab.
 - Skills des Projekts können sich mit `allowed-tools` selbst etwas erlauben oder Hooks mitbringen.
 - Unter-Agenten des Projekts können einen Modus wie `bypassPermissions` oder `acceptEdits`, Hooks oder eigene MCP-Server mitbringen.
+- Plugins, die das Projekt einschaltet (`enabledPlugins`), bringen Hooks und MCP-Server mit.
 - Manche Einstellungen schalten deine Schutzmaßnahmen ab oder entfernen, was du aufbewahrst.
 
-Deshalb fragt `brain` beim Start einmal, ob das gelten soll, und zeigt dabei alles davon.
+Deshalb fragt `brain` beim Start einmal, ob das gelten soll, und zeigt dabei alles davon, auch lange Befehle ungekürzt.
 
-Bis du zustimmst, gilt aus den Dateien des Projekts nichts davon: keine Hooks, keine `allow`-Regeln und nicht `defaultMode`, `additionalDirectories`, `env`, `apiKeyHelper`, `statusLine`, `agent`, `cleanupPeriodDays`, `disableAllHooks` oder `auditLog: false`. Skills haben dann keine Hooks; Unter-Agenten keinen solchen Modus, keine Hooks und keine eigenen MCP-Server, nur die bereits eingerichteten mit Namen.
+Bis du zustimmst, gilt aus den Dateien des Projekts nichts davon: keine Hooks, keine `allow`-Regeln, keine Plugins, die das Projekt einschaltet, und nicht `defaultMode`, `additionalDirectories`, `env`, `apiKeyHelper`, `statusLine`, `agent`, `cleanupPeriodDays`, `disableAllHooks` oder `auditLog: false`. Skills haben dann keine Hooks; Unter-Agenten keinen solchen Modus, keine Hooks und keine eigenen MCP-Server, nur die bereits eingerichteten mit Namen.
 
 Die Zustimmung gilt für genau diese Fassung der Dateien; ändert sich eine, fragt `brain` erneut. Ohne Terminal wird nichts davon wirksam.
 
@@ -1095,7 +1106,7 @@ Eine Sandbox ist ein abgeschotteter Bereich des Betriebssystems, in dem ein Prog
 - **Schreiben** können sie nur im Projektordner, im Temp-Ordner und in Ordnern aus `"sandbox": { "write": [ … ] }`.
 - **Netzwerk** haben sie keines, außer du erlaubst es mit `"sandbox": { "network": true }`.
 - **Geheimnisse** wie `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.azure`, `~/.kube`, `~/.docker`, `~/.config/gcloud`, `~/.config/gh`, `~/.netrc`, `~/.npmrc`, `~/.git-credentials`, `~/.pypirc`, `~/.claude`, `~/.claude.json` und `~/.brain` sind für sie nicht lesbar. Umgebungsvariablen, deren Name nach einem Geheimnis klingt (`…API_KEY`, `…TOKEN`, `…SECRET`, `…PASSWORD` …), sehen sie nicht.
-- **Geschützt im Projekt:** `.git`, `.brain`, `.claude`, `.vscode`, `.idea` und `.husky` können sie lesen, aber nicht ändern. Was dort liegt, läuft später außerhalb der Sandbox, etwa Git-Hooks oder die Einstellungen von `brain`.
+- **Geschützt im Projekt:** `.git`, `.brain`, `.claude`, `.vscode`, `.idea` und `.husky` können sie lesen, aber nicht ändern, und wo einer fehlt, nicht anlegen. Was dort liegt, läuft später außerhalb der Sandbox, etwa Git-Hooks oder die Einstellungen von `brain`. Unter Linux legt `brain` dafür die fehlenden Ordner für die Dauer eines Befehls in der Sandbox leer an, denn bubblewrap kann nur Vorhandenes schützen. Ist der letzte Befehl, der sie braucht, zu Ende (oder `brain` beendet), nimmt `brain` sie wieder weg, solange sie noch leer sind. Das Projekt bleibt also ohne leere `.git`-, `.vscode`- oder `.idea`-Ordner. Solange ein leerer `.git`-Ordner da ist, macht er aus dem Projekt kein Repository, weder für Git noch für `brain`.
 - **Abgeschottet (Linux):** Die Prozesse draußen sehen sie nicht. Sockets, über die sie Programme draußen erreichen könnten, sind verdeckt: Docker, der Session-Bus in `/run/user`, X11 und der SSH-Agent.
 - **Freigaben** entfallen für Befehle in der Sandbox. Braucht ein Befehl mehr, kann das Modell ihn außerhalb der Sandbox anfordern; dann wirst du wie gewohnt gefragt. Regeln unter `ask` und `deny` gelten trotzdem.
 
@@ -1186,16 +1197,17 @@ brain -p "Liste die Endpunkte" --json-schema '{"type":"object","properties":{"en
 ```
 
 - **`json`:** am Ende ein Objekt mit `result`, `session_id`, `num_turns`, `usage`, `is_error`, `subtype` und `permission_denials` (was abgelehnt wurde). `total_cost_usd` ist immer 0, siehe [Grenzen](#grenzen).
-- **`stream-json`:** eine JSON-Zeile je Ereignis: zuerst `system`/`init` (Modell, Tools, MCP-Server, Skills, Plugins), dann `assistant`- und `user`-Nachrichten (mit `tool_use`- und `tool_result`-Blöcken, `parent_tool_use_id` bei Unter-Agenten), mit `--include-partial-messages` auch `stream_event`, am Ende `result`. Wie bei Claude Code nur zusammen mit `--verbose`.
+- **`stream-json`:** eine JSON-Zeile je Ereignis: zuerst `system`/`init` (Modell, Tools, MCP-Server, Skills, Plugins), dann `assistant`- und `user`-Nachrichten (mit `tool_use`- und `tool_result`-Blöcken, `parent_tool_use_id` bei Unter-Agenten), mit `--include-partial-messages` auch `stream_event`, am Ende `result`. `result` trägt über die Felder von Claude Code hinaus `interrupted`: `true`, wenn die Arbeit an der Nachricht abgebrochen wurde. Wie bei Claude Code nur zusammen mit `--verbose`.
 - **Eingabe als Strom:** Mit `--input-format stream-json` liest `brain` eine Nachricht je Zeile und beantwortet sie der Reihe nach.
 - **Steuerzeilen:** Auf demselben Strom nimmt `brain` jederzeit Anfragen wie die von Claude Codes SDK an: `{"type":"control_request","request_id":"1","request":{"subtype":"interrupt"}}` bricht die Arbeit an der laufenden Nachricht ab und liest die nächste. `set_permission_mode` (mit `mode`) setzt den Modus, `set_model` (mit `model`) wechselt das Modell, `brain_models` nennt die Modelle zur Auswahl. Dazu kommen:
   - `set_effort` (mit `effort`, auch `auto`) setzt den Effort.
   - `set_web` (mit `enabled`) schaltet die Web-Werkzeuge an oder aus.
   - `brain_status` sagt, was die Sitzung gerade bietet: `{"model","effort","efforts","images","voice","web":"on"|"off"|"none"}`. Mit diesem Stand antworten auch `set_model`, `set_effort` und `set_web`.
   - `brain_record` (mit `action`: `start`, `stop` oder `cancel`) nimmt über das Mikrofon auf. `stop` antwortet mit `{"text":"…"}`, dem, was gesagt wurde.
+  - `brain_history` antwortet mit `{"messages":[…]}`, dem Gespräch in der Form der Zeile `system`/`history`, und zwar bis zum letzten `result`: Die Runde, die gerade läuft, fehlt, denn ihre Zeilen hat das Programm schon, und ihr Ende kommt noch. Damit zeigt ein Chat-Fenster, das neu lädt, das Gespräch wieder, ohne `brain` neu zu starten.
 
   Jede Anfrage bekommt eine Zeile `{"type":"control_response","response":{"subtype":"success"|"error","request_id":"1",…}}` zurück.
-- **Fragen über den Strom:** Mit `--remote-questions` fragt `brain` nicht ab, sondern stellt seine Fragen auf dem Strom: Freigaben, `ask_user`, Plan-Freigabe, auch die beim Start. `{"type":"control_request","request_id":"brain-1","request":{"subtype":"brain_choose","title":"Run this command?","choices":[{"label":"Yes"},…],"initial":0,"multi":false,"context":"• Run npm test"}}` wird mit `{"type":"control_response","response":{"subtype":"success","request_id":"brain-1","response":{"picked":[0]}}}` beantwortet, eine Textfrage (`brain_question`) mit `{"answer":"…"}`. `context` ist, was `brain` seit der letzten Frage gezeigt hat, etwa der Befehl oder die Änderung. Wird eine Frage zurückgezogen (bei `interrupt`), kommt `{"type":"control_cancel_request","request_id":"brain-1"}`. Setzt `--resume` ein Gespräch fort, schreibt `brain` nach `init` eine Zeile `system`/`history` mit den Nachrichten bis dahin. Nach einem Fehler geht es mit der nächsten Nachricht weiter. So arbeitet das Chat-Fenster der [VS-Code-Erweiterung](#editor-vs-code-jetbrains).
+- **Fragen über den Strom:** Mit `--remote-questions` fragt `brain` nicht ab, sondern stellt seine Fragen auf dem Strom: Freigaben, `ask_user`, Plan-Freigabe, auch die beim Start. `{"type":"control_request","request_id":"brain-1","request":{"subtype":"brain_choose","title":"Run this command?","choices":[{"label":"Yes"},…],"initial":0,"multi":false,"context":"• Run npm test"}}` wird mit `{"type":"control_response","response":{"subtype":"success","request_id":"brain-1","response":{"picked":[0]}}}` beantwortet, eine Textfrage (`brain_question`) mit `{"answer":"…"}`. `context` ist, was `brain` seit der letzten Frage gezeigt hat, etwa der Befehl oder die Änderung. Wird eine Frage zurückgezogen (bei `interrupt`), kommt `{"type":"control_cancel_request","request_id":"brain-1"}`. Setzt `--resume` ein Gespräch fort, schreibt `brain` nach `init` eine Zeile `system`/`history` mit den Nachrichten bis dahin. Nach einem Fehler geht es mit der nächsten Nachricht weiter. Endet der Eingabestrom, etwa weil der Editor abgestürzt ist, bricht `brain` laufende Arbeit ab (Code 130) und endet: Niemand kann mehr Fragen beantworten oder lesen, was geschieht. So arbeitet das Chat-Fenster der [VS-Code-Erweiterung](#editor-vs-code-jetbrains).
 - **`--json-schema`:** Das Modell gibt das Ergebnis zusätzlich als Objekt nach dem Schema zurück (`structured_output`).
 - **Runden:** `--max-turns <n>` begrenzt, wie viele Runden aus Modellantwort und Tool-Aufruf eine Nachricht höchstens braucht (Standard 50).
 - **Freigaben ohne Terminal:** Was nicht durch eine Regel oder `--yes` erlaubt ist, wird abgelehnt. `--permission-prompt-tool mcp__server__tool` lässt stattdessen ein MCP-Tool entscheiden; es bekommt `tool_name` und `input` und antwortet `{"behavior": "allow"}` oder `{"behavior": "deny", "message": "…"}`.

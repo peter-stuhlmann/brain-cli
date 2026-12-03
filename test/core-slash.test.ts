@@ -69,6 +69,19 @@ describe('expandSlash', () => {
     expect(hooked[0]).toEqual({ command_name: 'deploy', command_args: 'staging', prompt: '/deploy staging', expansion_type: 'skill' });
   });
 
+  it('uses a skill only the user may start only where the user typed the line', async () => {
+    const userOnly = { ...skill, modelInvocable: false };
+    const { agent, used, hooked } = host();
+    agent.findSkill = () => userOnly;
+    await expect(expandSlash('/deploy prod', { agent }, signal, true)).rejects.toThrow(new SlashCommandError('/deploy was not run: it does not come from you, and only you can start this skill.'));
+    expect(used).toEqual([]);
+    expect(hooked).toEqual([]);
+    expect(await expandSlash('/deploy prod', { agent }, signal)).toMatchObject({ send: 'deploy now' });
+    // One the model may start itself runs either way.
+    agent.findSkill = () => ({ ...skill, modelInvocable: true });
+    expect(await expandSlash('/deploy prod', { agent }, signal, true)).toMatchObject({ send: 'deploy now' });
+  });
+
   it('adds what a hook printed to the message', async () => {
     const { agent } = host({ ...passing, output: 'from the hook' });
     expect(await expandSlash('/deploy', { agent }, signal)).toMatchObject({ send: 'deploy now\n\nfrom the hook' });

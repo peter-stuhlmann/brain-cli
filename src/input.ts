@@ -19,6 +19,12 @@ const PASTE_END = '\x1b[201~';
 export const PASTE_GAP_MS = 12;
 /** A single pasted line up to this length goes into the input as if typed. */
 const MAX_INLINE = 1000;
+/**
+ * A marked paste whose end mark has not come after this long without more of it, or that has grown
+ * this large, is taken as ended: otherwise a lost end mark would swallow every key from then on, Ctrl+C too.
+ */
+export const PASTE_END_WAIT_MS = 1000;
+export const MAX_PASTE_CHARS = 10_000_000;
 
 /** True for text the line editor can hold as it is: one line without tabs, and not too long. */
 export function fitsLine(text: string): boolean {
@@ -30,8 +36,14 @@ const ONLY_BREAKS = /^[\r\n]+$/;
 const LINE_BREAK = /(?<!\x1b)[\r\n]/;
 
 export class PasteFilter {
-  /** Text of a bracketed paste that has started but not ended yet. */
-  private bracketed: string | null = null;
+  /** The pieces of a bracketed paste that has started but not ended yet. */
+  private bracketed: string[] | null = null;
+  /** How many characters those pieces hold. */
+  private pasteSize = 0;
+  /** Their last characters, where the start of an end mark that was cut in two would be. */
+  private pasteSeam = '';
+  /** Ends a marked paste whose end mark does not come. */
+  private pasteTimer?: NodeJS.Timeout;
   /** Input since a line break, kept back until it is clear whether it is a paste. */
   private burst: string | null = null;
   private timer?: NodeJS.Timeout;
@@ -60,17 +72,23 @@ export class PasteFilter {
   feed(chunk: string): void {
     let rest = chunk;
     while (rest) {
-      if (this.bracketed !== null) {
-        const all = this.bracketed + rest;
-        const end = all.indexOf(PASTE_END);
-        if (end < 0) {
-          this.bracketed = all;
+      const pieces = this.bracketed;
+      if (pieces !== null) {
+        // The end mark may have been cut in two: only the new piece and the last characters before it
+        // are searched, and the pieces are joined once, at the end, so a long paste costs no more than its length.
+        const seam = this.pasteSeam;
+        const found = (seam + rest).indexOf(PASTE_END);
+        if (found < 0) {
+          pieces.push(rest);
+          this.pasteSize += rest.length;
+          this.pasteSeam = (seam + rest).slice(1 - PASTE_END.length);
+          if (this.pasteSize > MAX_PASTE_CHARS) this.endPaste(pieces.join(''));
+          else this.waitForPasteEnd(pieces);
           return;
         }
-        this.bracketed = null;
-        const pasted = all.slice(0, end);
-        if (pasted.trim()) this.paste(pasted);
-        else this.onEmptyPaste?.();
+        const all = pieces.join('') + rest;
+        const end = this.pasteSize - seam.length + found;
+        this.endPaste(all.slice(0, end));
         rest = all.slice(end + PASTE_END.length);
         continue;
       }
@@ -81,9 +99,27 @@ export class PasteFilter {
       }
       this.plain(rest.slice(0, start));
       this.settle(); // what was held back came before the paste
-      this.bracketed = '';
+      const started: string[] = [];
+      this.bracketed = started;
+      this.pasteSize = 0;
+      this.pasteSeam = '';
+      this.waitForPasteEnd(started);
       rest = rest.slice(start + PASTE_START.length);
     }
+  }
+
+  /** A marked paste of these pieces goes on: its end mark gets a while to come, or it ends with what came. */
+  private waitForPasteEnd(pieces: string[]): void {
+    clearTimeout(this.pasteTimer);
+    this.pasteTimer = setTimeout(() => this.endPaste(pieces.join('')), PASTE_END_WAIT_MS);
+  }
+
+  /** Ends a marked paste with what it holds. */
+  private endPaste(pasted: string): void {
+    clearTimeout(this.pasteTimer);
+    this.bracketed = null;
+    if (pasted.trim()) this.paste(pasted);
+    else this.onEmptyPaste?.();
   }
 
   /** Replaces the placeholders in `text` by the pasted text they stand for. */

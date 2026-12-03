@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
@@ -23,7 +23,9 @@ import {
   switchPlugin,
   uninstallPlugin,
   updateMarketplace,
+  updatePlugin,
 } from '../src/plugins.js';
+import { marketplaceRefusal } from '../src/plugin-marketplaces.js';
 import { runPluginCommand } from '../src/plugin-command.js';
 import { CERTIFICATE, KEY } from './support/int-plugins-certificate.js';
 import { gitRepository, hasGit, inMarket, json, kitFiles, leftovers, market, pluginsHome, project, put, run, tarball, terminal, useSandbox, web, workDir, writeFiles, zip, type Files } from './support/int-plugins-kit.js';
@@ -51,6 +53,45 @@ describe('what an administrator allows', () => {
     await expect(installPlugin(folder, { rules: { blocked: [folder] } })).rejects.toThrow(`An administrator has blocked ${folder}.`);
     expect(await installPlugin(folder, { rules: { blocked: ['acme/other'] } })).toMatchObject({ id: 'kit' });
     await expect(addMarketplace(join(workDir, 'anything'), { allowed: [] })).rejects.toThrow('An administrator allows marketplaces only from: (none).');
+  });
+
+  it('holds for marketplaces and plugins that were there before the rules', async () => {
+    const root = await market('team', [{ name: 'kit', source: './plugins/kit' }], inMarket('kit', kitFiles()));
+    const other = await market('other', []);
+    await installPlugin('kit@team');
+    const folder = writeFiles(join(workDir, 'own'), kitFiles('own'));
+    await installPlugin(folder);
+    republish(root, 'kit', '2.0.0');
+
+    const blocked = { blocked: [root] };
+    const refusal = `An administrator has blocked the marketplace ${root}.`;
+    await expect(installPlugin('kit@team', { rules: blocked })).rejects.toThrow(refusal);
+    await expect(installPlugin('kit', { marketplace: root, rules: blocked })).rejects.toThrow(refusal);
+    await expect(updatePlugin('kit@team', { rules: blocked })).rejects.toThrow(refusal);
+    await expect(updatePlugin('kit@team', { rules: { allowed: [other] } })).rejects.toThrow(`An administrator allows marketplaces only from: ${other}.`);
+    await expect(updateMarketplace('team', blocked)).rejects.toThrow(refusal);
+    // A plugin that came from a folder is not fetched again where plugins may come only from marketplaces, or that folder is blocked.
+    await expect(updatePlugin('own', { rules: { allowed: [root] } })).rejects.toThrow(`An administrator allows plugins only from the marketplaces ${root}: install them as name@marketplace.`);
+    await expect(updatePlugin('own', { rules: { blocked: [folder] } })).rejects.toThrow(`An administrator has blocked ${folder}.`);
+    expect(versionOf('kit@team')).toBe('1.0.0');
+
+    // Updating all marketplaces leaves out those that are not allowed, and says so; one asked for by name is refused.
+    const all = terminal();
+    expect(await runPluginCommand(['marketplace', 'update'], all.term, blocked, project)).toBe(0);
+    expect(all.text()).toContain(`Not updated: team. ${refusal}`);
+    expect(all.text()).toContain('Updated: other');
+    await expect(runPluginCommand(['marketplace', 'update', 'team'], terminal().term, blocked, project)).rejects.toThrow(new ConfigError(refusal));
+
+    // Where it is allowed, everything goes on as before.
+    expect(await updatePlugin('kit@team', { rules: { allowed: [root] } })).toMatchObject({ version: '2.0.0' });
+  });
+
+  it('is matched against a marketplace kept at a branch in each spelling of its repository', () => {
+    const marketplace = { name: 'acme', source: 'https://github.com/acme/plugins.git', root: join(workDir, 'acme'), ref: 'stable' };
+    expect(marketplaceRefusal(marketplace, { blocked: ['acme/plugins'] })).toBe('An administrator has blocked the marketplace https://github.com/acme/plugins.git#stable.');
+    expect(marketplaceRefusal(marketplace, { blocked: ['git@github.com:acme/plugins.git'] })).toContain('has blocked');
+    expect(marketplaceRefusal(marketplace, { allowed: ['acme/plugins'] })).toBeUndefined();
+    expect(marketplaceRefusal({ ...marketplace, ref: undefined }, { blocked: ['acme/other'] })).toBeUndefined();
   });
 });
 
@@ -217,7 +258,9 @@ describe('the plugins of a session, the rest', () => {
     put(join(folder, '.claude-plugin', 'plugin.json'), '{ "name": ');
     expect(loadPlugins().problems[0]).toContain('Plugin kit is not loaded: Cannot read');
 
-    expect(loadPlugins([], { enabledPlugins: { 'ghost@team': true } }).problems).toContain('The settings switch on the plugin "ghost@team", which is not installed here. Install it with: brain plugin install ghost@team');
+    // Installing is the user's own step: it is suggested also before the user agreed to the project.
+    put(join(project, '.brain', 'settings.local.json'), JSON.stringify({ enabledPlugins: { 'ghost@team': true } }));
+    expect(loadPlugins([], project).problems).toContain('This project uses the plugin "ghost@team", which is not installed here. Install it with: brain plugin install ghost@team --scope local');
 
     const asker = writeFiles(join(workDir, 'asker'), kitFiles('asker', '1.0.0', { userConfig: { key: { type: 'string', title: 'Key', description: 'D', required: true } } }));
     expect(loadPlugins([asker]).problems).toContain('The plugin "asker" needs an answer for: key.');
@@ -229,6 +272,19 @@ describe('the sources of a marketplace, the rest', () => {
     await market('team', [{ name: 'out', source: '../elsewhere' }, { name: 'gone', source: './plugins/gone' }]);
     await expect(installPlugin('out@team')).rejects.toThrow('The plugin "out" points outside its marketplace.');
     await expect(installPlugin('gone@team')).rejects.toThrow('The marketplace lists "gone" at ./plugins/gone, which does not exist.');
+  });
+
+  it('a link in a plugin may lead within its marketplace, not out of it', async () => {
+    const home = writeFiles(join(workDir, 'home'), { '.ssh/id_ed25519': 'secret' });
+    const root = await market('team', [{ name: 'kit', source: './plugins/kit' }], { ...inMarket('kit', kitFiles()), 'shared/notes.md': 'shared' });
+    symlinkSync(join(root, 'shared'), join(root, 'plugins', 'kit', 'shared'), 'junction');
+    expect(await installPlugin('kit@team')).toMatchObject({ id: 'kit@team' });
+    expect(existsSync(join(pluginsHome(), 'cache', 'team', 'kit', 'shared', 'notes.md'))).toBe(true);
+
+    symlinkSync(join(home, '.ssh'), join(root, 'plugins', 'kit', 'keys'), 'junction');
+    await expect(installPlugin('kit@team')).rejects.toThrow(`has a link that leads out of where it came from, or nowhere: ${join(root, 'plugins', 'kit', 'keys')}.`);
+    expect(existsSync(join(pluginsHome(), 'cache', 'team', 'kit', 'keys'))).toBe(false);
+    expect(leftovers()).toEqual([]);
   });
 
   it('what a registry says has to be readable and has to say where the package is', async () => {
@@ -257,6 +313,26 @@ describe('the sources of a marketplace, the rest', () => {
     await market('team', ['right', 'wrong'].map((name) => ({ name, source: { source: 'npm', package: name, registry: web.base } })));
     expect(await installPlugin('right@team')).toMatchObject({ name: 'sums' });
     await expect(installPlugin('wrong@team')).rejects.toThrow('the checksum does not match');
+  });
+
+  it('a registry reached over https has its packages fetched over https only', async () => {
+    const listing = JSON.stringify({ name: 'kit', 'dist-tags': { latest: '1.0.0' }, versions: { '1.0.0': { dist: { tarball: 'http://registry.example.com/kit-1.0.0.tgz', shasum: 'a'.repeat(40) } } } });
+    const server = createHttpsServer({ cert: CERTIFICATE, key: KEY }, (_req, res) => res.writeHead(200, { 'content-type': 'application/json' }).end(listing));
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const saved = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    // The certificate of the test server is its own; nobody vouches for it.
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+    try {
+      const registry = `https://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      await market('team', [{ name: 'kit', source: { source: 'npm', package: 'kit', registry } }]);
+      // Refused before anything is fetched from there.
+      await expect(installPlugin('kit@team')).rejects.toThrow('http://registry.example.com/kit-1.0.0.tgz is not fetched: plugins are downloaded over https only.');
+    } finally {
+      if (saved === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+      else process.env.NODE_TLS_REJECT_UNAUTHORIZED = saved;
+      server.closeAllConnections();
+      await new Promise((done) => server.close(done));
+    }
   });
 
   it('come from the registry npm is set to use, else from npm\'s own', () => {

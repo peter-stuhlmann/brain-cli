@@ -1,5 +1,5 @@
-import { basename, join } from 'node:path';
-import { pluginsDir } from './plugin-common.js';
+import { basename } from 'node:path';
+import { pluginDataDir } from './plugin-common.js';
 import type { Part } from './plugin-manifest.js';
 import { asAnswerText, pluginOptions } from './plugin-options.js';
 
@@ -30,11 +30,11 @@ function mapTexts<T>(value: T, fill: (text: string) => string): T {
   return walk(value) as T;
 }
 
-/** The folders a plugin may refer to: its own, one for its data, and the project. */
+/** The folders a plugin may refer to: its own, one for its data (a plugin of one session has no id, so its name names it), and the project. */
 function foldersOf(plugin: Part, cwd: string): Record<'PLUGIN_ROOT' | 'PLUGIN_DATA' | 'PROJECT_DIR', string> {
   return {
     PLUGIN_ROOT: plugin.root,
-    PLUGIN_DATA: join(pluginsDir(), 'data', plugin.name ?? basename(plugin.root)),
+    PLUGIN_DATA: pluginDataDir(plugin.id ?? plugin.name ?? basename(plugin.root)),
     PROJECT_DIR: cwd,
   };
 }
@@ -43,6 +43,15 @@ function foldersOf(plugin: Part, cwd: string): Record<'PLUGIN_ROOT' | 'PLUGIN_DA
 export function withFolders<T>(value: T, plugin: Part, cwd: string): T {
   const folders = foldersOf(plugin, cwd);
   return mapTexts(value, (text) => text.replace(FOLDER_PLACEHOLDER, (_whole, key: keyof typeof folders) => folders[key]));
+}
+
+/**
+ * Puts the environment variable that holds a folder in place of its placeholder, in a command line
+ * for sh (and bash) or PowerShell. The shell then puts the folder in as a word of the command: a
+ * folder written into the line itself would be read as code, and one called "$(…)" would run.
+ */
+export function withFolderVariables(command: string, shell: 'sh' | 'powershell'): string {
+  return command.replace(FOLDER_PLACEHOLDER, (_whole, key: string) => (shell === 'sh' ? `\${CLAUDE_${key}}` : `\${env:CLAUDE_${key}}`));
 }
 
 /**

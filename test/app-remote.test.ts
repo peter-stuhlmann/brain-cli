@@ -1,4 +1,6 @@
 import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { main } from '../src/main.js';
 import { EFFORTS } from '../src/config.js';
@@ -127,11 +129,12 @@ describe('questions on the stream', () => {
     // An answer that comes too late is dropped.
     brain.answer(asked.id, { picked: [0] });
     const [first] = await brain.results(1);
-    expect(first).toMatchObject({ is_error: true });
+    // Marked as stopped, not as failed: a window tells them apart.
+    expect(first).toMatchObject({ is_error: true, interrupted: true });
 
     brain.send(user('and now?'));
     const results = await brain.results(2);
-    expect(results[1]).toMatchObject({ subtype: 'success', result: 'Second answer.' });
+    expect(results[1]).toMatchObject({ subtype: 'success', result: 'Second answer.', interrupted: false });
     expect(JSON.stringify(brain.lines())).not.toContain('never\\n');
     await brain.end();
   });
@@ -144,6 +147,8 @@ describe('questions on the stream', () => {
     brain.send(user('second'));
     const results = await brain.results(2);
     expect(results.map((line) => line.is_error)).toEqual([true, false]);
+    // A failure is no stop.
+    expect(results.map((line) => line.interrupted)).toEqual([false, false]);
     expect((await brain.end()).code).toBe(0);
   });
 
@@ -168,6 +173,52 @@ describe('questions on the stream', () => {
     });
     expect(second.lines().findIndex((line) => line.subtype === 'history')).toBe(1);
     await second.end();
+  });
+
+  it('says what the conversation holds when asked, also in the middle of the work, for a window that loaded again', async () => {
+    ws.model.script = [{ text: 'First answer.' }, { tool: { name: 'shell', args: { command: 'echo later' } } }, { text: 'Done.' }];
+    const brain = startStream(['--remote-questions']);
+    // Before anything was said it holds nothing.
+    brain.request('h0', { subtype: 'brain_history' });
+    expect((await brain.responseTo('h0')).response).toEqual({ messages: [] });
+    brain.send(user('first question'));
+    await brain.results(1);
+    brain.send(user('run it'));
+    await brain.question();
+    brain.request('h1', { subtype: 'brain_history' });
+    const finished = [
+      { role: 'user', content: [{ type: 'text', text: expect.stringContaining('first question') }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'First answer.' }] },
+    ];
+    // The turn that runs is not in it: the window has its lines, and its end comes as they do.
+    expect((await brain.responseTo('h1')).response).toEqual({ messages: finished });
+    // Asking changed nothing: the question still waits, and the work goes on with its answer.
+    brain.answer((await brain.question()).id, { picked: [0] });
+    expect((await brain.results(2))[1]).toMatchObject({ subtype: 'success', result: 'Done.' });
+    brain.request('h2', { subtype: 'brain_history' });
+    const { messages } = (await brain.responseTo('h2')).response as { messages: Line[] };
+    expect(messages.slice(0, 3)).toEqual([...finished, { role: 'user', content: [{ type: 'text', text: expect.stringContaining('run it') }] }]);
+    expect(messages.at(-1)).toEqual({ role: 'assistant', content: [{ type: 'text', text: 'Done.' }] });
+    await brain.end();
+  });
+
+  it('leaves a turn out that is stored but whose result is not written yet, as while its Stop hook runs', async () => {
+    ws.write('stop.js', "process.stdin.resume(); process.stdin.on('end', () => { require('fs').writeFileSync('stopping', ''); setTimeout(() => process.exit(0), 1500); });\n");
+    const settings = ws.write('stop-settings.json', JSON.stringify({ hooks: { Stop: [{ command: 'node stop.js' }] } }));
+    ws.model.script = [{ text: 'Stored.' }];
+    const brain = startStream(['--remote-questions', '--settings', settings]);
+    brain.send(user('store it'));
+    const stopping = join(ws.dir, 'stopping');
+    for (let waited = 0; !existsSync(stopping); waited += 20) {
+      expect(waited).toBeLessThan(10_000);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    brain.request('during', { subtype: 'brain_history' });
+    expect((await brain.responseTo('during')).response).toEqual({ messages: [] });
+    await brain.results(1);
+    brain.request('after', { subtype: 'brain_history' });
+    expect((await brain.responseTo('after')).response).toEqual({ messages: [expect.objectContaining({ role: 'user' }), { role: 'assistant', content: [{ type: 'text', text: 'Stored.' }] }] });
+    await brain.end();
   });
 
   it('needs a stream to read the answers from', async () => {
@@ -443,15 +494,18 @@ describe('a program faster than brain, or a bot', () => {
     expect((await brain.end()).code).toBe(0);
   });
 
-  it('does not wait for ever when the stream ends while a question waits: the question counts as not answered', async () => {
-    ws.model.script = [{ tool: { name: 'shell', args: { command: 'echo never-run' } } }, { text: 'Did not run it.' }];
+  it('stops the work when the stream ends while a question waits: the program that would answer is gone', async () => {
+    ws.model.script = [{ tool: { name: 'shell', args: { command: 'echo never-run' } } }, { text: 'Went on unwatched.' }];
     const brain = startStream(['--remote-questions']);
     brain.send(user('run it'));
+    brain.send(user('and then this'));
     const asked = await brain.question();
     const ended = await brain.end();
-    expect(ended.code).toBe(0);
+    expect(ended.code).toBe(130);
     expect(brain.lines()).toContainEqual({ type: 'control_cancel_request', request_id: asked.id });
-    expect(brain.lines().filter((line) => line.type === 'result')).toEqual([expect.objectContaining({ result: 'Did not run it.' })]);
+    // The message waiting behind it is not taken either.
+    expect(brain.lines().filter((line) => line.type === 'result')).toEqual([expect.objectContaining({ subtype: 'error_during_execution', interrupted: true })]);
+    expect(JSON.stringify(brain.lines())).not.toContain('Went on unwatched.');
     expect(JSON.stringify(brain.lines())).not.toContain('never-run\\n');
   });
 

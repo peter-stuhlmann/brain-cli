@@ -328,6 +328,10 @@ describe('hooks that ask the model', () => {
     expect((await run('Notification', [hook], {}, { judge })).notices).toEqual(['fyi']);
     expect((await run('Stop', [hook], {}, { judge })).warnings).toEqual(['Hook "asks the model: ok?" failed: model down']);
     expect((await run('Stop', [hook], {}, { judge })).warnings).toEqual(['Hook "asks the model: ok?" failed: plain']);
+    // One that must block when it fails does so, as a command or web hook does: a model that cannot be reached lets nothing through.
+    const down: HookContext['judge'] = async () => Promise.reject(new Error('model down'));
+    expect(await run('PreToolUse', [{ ...hook, onFailure: 'block' }], {}, { judge: down })).toMatchObject({ blocked: true, reason: 'the hook asks the model: ok? failed: model down' });
+    expect((await run('Notification', [{ ...hook, onFailure: 'block' }], {}, { judge: down })).warnings).toEqual(['Hook "asks the model: ok?" failed: model down']);
     expect(await run('Stop', [{ type: 'prompt' }], {}, { judge: async (_kind, prompt) => ({ ok: prompt.startsWith('\n\n{') }) })).toMatchObject({ blocked: false });
   });
 

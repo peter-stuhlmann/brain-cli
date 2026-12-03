@@ -36,6 +36,11 @@ export function toBlocks(message: ModelMessage): Block[] {
   return parts.flatMap<Block>((part) => toBlock(part, fromUser) ?? []);
 }
 
+/** A conversation as a program that shows it is given it: the messages of the user and the model, in the form Claude Code writes them. */
+export function historyOf(messages: readonly ModelMessage[]): Array<{ role: 'assistant' | 'user'; content: Block[] }> {
+  return messages.filter((message) => message.role !== 'system').map((message) => ({ role: message.role === 'assistant' ? 'assistant' : 'user', content: toBlocks(message) }));
+}
+
 /** One part of a message as a content block. Undefined for kinds of parts that Claude Code does not write. */
 function toBlock(part: MessagePart, fromUser: boolean): Block | undefined {
   switch (part.type) {
@@ -78,6 +83,8 @@ export interface ResultInfo {
   ok: boolean;
   /** Why it did not succeed: the steps ran out, or something failed. */
   subtype: 'success' | 'error_max_turns' | 'error_during_execution';
+  /** The work was stopped (Esc, an interrupt of the program, Ctrl+C) rather than failing. */
+  interrupted: boolean;
   result: string;
   started: number;
   turns: number;
@@ -154,6 +161,9 @@ export class HeadlessOutput {
       type: 'result',
       subtype: info.subtype,
       is_error: !info.ok,
+      // Beyond Claude Code's fields: a program that shows the result tells a stop from a failure,
+      // also for a message that waited behind the one it meant to stop.
+      interrupted: info.interrupted,
       duration_ms: now - info.started,
       duration_api_ms: now - info.started,
       num_turns: info.turns,

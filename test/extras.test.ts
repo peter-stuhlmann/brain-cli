@@ -453,6 +453,11 @@ describe('sandbox', () => {
     expect(inside).toMatchObject({ code: 0, stdout: 'yes\n' });
     expect(readFileSync(join(workDir, 'inside.txt'), 'utf8')).toBe('yes\n');
 
+    // Settings of an editor cannot be made in the project, and no empty folder is left for them after.
+    expect(existsSync(join(workDir, '.idea'))).toBe(false);
+    expect((await runShell('mkdir -p .idea/run || exit 9', workDir, 20_000, undefined, { wrap })).code).toBe(9);
+    expect(existsSync(join(workDir, '.idea'))).toBe(false);
+
     const escape = await runShell(`echo no > ${outside}`, workDir, 20_000, undefined, { wrap });
     expect(escape.code).not.toBe(0);
     expect(existsSync(outside)).toBe(false);

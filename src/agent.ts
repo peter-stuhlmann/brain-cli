@@ -29,7 +29,7 @@ import { sessionSystemPrompt, standingParts } from './agent/prompt.js';
 import * as rewinding from './agent/rewind.js';
 import * as sideRequests from './agent/side-requests.js';
 import { SessionHooks } from './agent/session-hooks.js';
-import { createWorktreeWithHooks, removeWorktreeWithHooks, SessionWorktree } from './agent/session-worktree.js';
+import { checkoutApproval, createWorktreeWithHooks, removeWorktreeWithHooks, SessionWorktree } from './agent/session-worktree.js';
 import { SessionSkills } from './agent/skills.js';
 import { imageSink, TurnChannel } from './agent/steering.js';
 import { SubAgents, type SubAgentHost } from './agent/subagents.js';
@@ -154,7 +154,7 @@ export class Agent {
     this.worktree = new SessionWorktree({
       cwd: () => this.opts.cwd,
       changeDirectory: (dir) => this.changeDirectory(dir),
-      makeWorktree: (name) => this.makeWorktree(name),
+      makeWorktree: (name) => this.makeWorktree(name, true),
       dropWorktree: (tree) => this.dropWorktree(tree),
       approver: opts.approver,
     });
@@ -691,7 +691,7 @@ export class Agent {
       modelFor: (tier) => this.modelFor(tier),
       modelNamed: (name) => this.modelNamed(name),
       count: (usage, profile) => this.count(usage, profile),
-      makeWorktree: (name) => this.makeWorktree(name),
+      makeWorktree: (name) => this.makeWorktree(name, true),
       dropWorktree: (tree) => this.dropWorktree(tree),
       deliverReport: (text) => this.deliverReport(text),
       notify: (type, message) => this.notify(type, message),
@@ -700,10 +700,11 @@ export class Agent {
 
   /**
    * Makes a worktree. Hooks for "WorktreeCreate" take that over when there are any (for other
-   * version control than Git, say): the last line a hook prints is the folder it made.
+   * version control than Git, say): the last line a hook prints is the folder it made. One the
+   * model asked for is asked about first where checking it out starts programs of the repository.
    */
-  async makeWorktree(name: string): Promise<Worktree> {
-    return createWorktreeWithHooks({ opts: this.opts, hooks: this.hookRunner }, name);
+  async makeWorktree(name: string, byModel = false): Promise<Worktree> {
+    return createWorktreeWithHooks({ opts: this.opts, hooks: this.hookRunner }, name, byModel ? checkoutApproval(this.opts.approver) : undefined);
   }
 
   /** Removes a worktree; hooks for "WorktreeRemove" do it in place of Git when there are any. */

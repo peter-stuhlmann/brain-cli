@@ -13,6 +13,8 @@ Verbindet den Terminal-Agenten `brain` mit dem Editor. Die Erweiterung läuft in
   - **Die Markierung.**
 
   Was das Modell nicht kann, etwa Bilder lesen oder Sprache aufschreiben, wird nicht angeboten. Oben liegen frühere Gespräche, ein neues Gespräch und „im Terminal öffnen“. *brain: Open chat in new tab* öffnet einen weiteren Chat als Editor-Tab.
+
+  Lädt die Seite neu (*Developer: Reload Webviews*, Tab in ein anderes Fenster gezogen), läuft brain ungestört weiter, auch mitten in einer Antwort: Der Chat zeigt wieder die fertigen Runden, die laufende Antwort samt Werkzeugaufrufen, die offenen Fragen und dass gearbeitet wird. Ein Gespräch, das in einem anderen Chat offen ist, steht nicht unter den früheren Gesprächen, denn zwei brains auf einem Gespräch würden sich gegenseitig überschreiben. Eine neue Frage holt sich den Fokus nur, wenn gerade nicht getippt wird, und dann nicht für einen ihrer Knöpfe: Enter oder Leertaste geben nichts frei, Tab oder ein Klick wählt. Endet brain, startet *Start again* es mit dem Gespräch neu, sofern es schon gespeichert ist; ältere *Start again*-Knöpfe gelten danach nicht mehr. Eine gestoppte Antwort ist als gestoppt markiert.
 - **Datei und Auswahl:** brain weiß, welche Datei vorn liegt, welche Zeilen markiert sind und welche Dateien offen sind.
 - **Probleme:** brain kann die Fehler und Warnungen abfragen, die der Editor anzeigt.
 - **Änderungen als Diff:** Schlägt brain eine Änderung vor, öffnet sich die Diff-Ansicht des Editors. Mit ✓ (*brain: Accept change*) oder ✗ (*brain: Reject change*) oben rechts wird entschieden; den Tab zu schließen zählt als „geschlossen“. Die Erweiterung schreibt nie selbst in eine Datei, sie meldet brain nur die Entscheidung. Die rechte Seite des Diffs lässt sich nicht bearbeiten.

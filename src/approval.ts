@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { realpathSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { errorText } from './agent/errors.js';
+import { repositoryRunsPrograms } from './git-config.js';
 import { showable } from './text.js';
 import { pc, type Choice, type Terminal } from './ui.js';
 
@@ -17,6 +18,8 @@ export interface CallScope {
   toolUseId?: string;
   /** What a hook decided about this call: let it happen without a question, or ask in any case. */
   decision?: 'allow' | 'ask';
+  /** Stops the call: a request still waiting is then refused, and a change shown in the editor taken back. */
+  signal?: AbortSignal;
 }
 export const callScope = new AsyncLocalStorage<CallScope>();
 
@@ -41,6 +44,7 @@ export const MODE_LABEL: Record<Mode, string> = {
 export const DENIED = 'The user denied this action. Do not retry it; ask what to do instead or continue differently.';
 export const DONT_ASK_DENIED =
   'This was refused: it would need the approval of the user, and this session does not ask (don\'t-ask mode). Only what the rules allow can be done. Do not retry it; continue differently, or tell the user what you would need.';
+export const STOPPED = 'The turn was stopped before this was decided, so it did not happen.';
 export const PLAN_DENIED =
   'Plan mode is on: nothing may be changed and no command may be run. Investigate with the read-only tools and present your plan to the user.';
 /** What a call is answered with when a rule forbids it; the rule follows. */
@@ -100,13 +104,40 @@ const READ_ONLY = new Set([
   ...['git status', 'git diff', 'git log', 'git show', 'git rev-parse', 'git ls-files', 'git blame', 'git describe'],
 ]);
 /** Git options that write a file, run a program or read files outside the repository. */
-const GIT_NOT_READ_ONLY = /--output|--no-index|--ext-diff|--textconv|--contents/;
+const GIT_RISKY_OPTIONS = ['output', 'no-index', 'ext-diff', 'textconv', 'contents'];
+/** A place outside the folder: absolute, from the home folder, or up from it. */
+const LEAVES_FOLDER = /^([\\/~]|[a-z]:|\.\.([\\/]|$))|[\\/]\.\.([\\/]|$)/;
+
+/**
+ * Whether an argument names a place outside the folder, also as the value of an option
+ * (`-Path:C:\x`, `--dir=/etc`). Looking there asks, as the read tools do: `ls ~/.ssh` lists what
+ * is outside, and given such a path `git diff` compares files outside the repository and prints them.
+ */
+function leavesFolder(quoted: string): boolean {
+  const word = quoted.replace(/^['"]|['"]$/g, '');
+  const place = word.startsWith('-') ? /^-+[^:=]*[:=](.+)$/.exec(word)?.[1] : word;
+  return place !== undefined && LEAVES_FOLDER.test(place.replace(/^['"]/, ''));
+}
+
+/**
+ * Whether the options of a reading Git command make it do more: one that writes, runs or reads
+ * outside (Git takes any beginning of a long option that names only one, so `--conte` is `--contents`).
+ */
+function gitDoesMore(words: string[]): boolean {
+  return words.slice(2).some((quoted) => {
+    const word = quoted.replace(/^['"]|['"]$/g, '');
+    if (!word.startsWith('--')) return false;
+    const name = word.slice(2).split('=')[0]!;
+    return name !== '' && GIT_RISKY_OPTIONS.some((option) => option.startsWith(name));
+  });
+}
 /**
  * What makes a looking command do more: an address of another computer (`\\host\share`, which
- * Windows calls at once), the environment variables with their keys (`env:` in PowerShell), and the
- * options of `tree` and `file` that write a file.
+ * Windows calls at once, wherever it stands: in quotes, after `-Path:` or `FileSystem::`), the
+ * environment variables with their keys (`env:` in PowerShell), and the options of `tree` and
+ * `file` that write a file.
  */
-const NOT_ONLY_LOOKING = /(^| )(\\\\|\/\/)|(^| )(['"]?)(env|variable):|^tree\b.* -o|^file\b.* -[a-z]*c/;
+const NOT_ONLY_LOOKING = /\\\\|\/\/|(^| )(['"]?)(env|variable):|^tree\b.* -o|^file\b.* -[a-z]*c/;
 const READ_ONLY_EXACT = new Set([
   ...['date', 'hostname', 'git branch', 'git branch -a', 'git branch -r', 'git branch --show-current', 'git tag', 'git remote', 'git remote -v', 'git stash list'],
   ...['node --version', 'node -v', 'npm --version', 'npm -v', 'npm ls', 'npm list', 'python --version', 'python3 --version', 'go version', 'cargo --version'],
@@ -142,8 +173,87 @@ export function commandPrefixes(command: string): string[] {
   return [...found];
 }
 
-/** Words that only run the command after them, with their own options: `sudo -n rm` runs rm. */
-const WRAPPERS = /^(sudo|doas|env|command|exec|nohup|time|nice|xargs|timeout|stdbuf|builtin)$/;
+/**
+ * Words that only run the command after them, with their own options: `sudo -n rm` runs rm. Each
+ * with the options of its own that take a value (`sudo -u root rm`, `timeout -s KILL 5 rm`).
+ */
+const WRAPPERS: Record<string, string[]> = {
+  // In lower case, as the command line is read: `-D dir` of sudo is "-d". Numbers are passed over anyway.
+  sudo: ['-u', '-g', '-h', '-p', '-d', '-r', '-t', '--user', '--group', '--host', '--prompt', '--chdir', '--role', '--type', '--other-user'],
+  doas: ['-u', '-c'],
+  env: ['-u', '-c', '-s', '--unset', '--chdir', '--split-string'],
+  command: [],
+  exec: ['-a'],
+  nohup: [],
+  time: ['-f', '-o', '--format', '--output'],
+  nice: [],
+  xargs: ['-i', '-d', '-e', '-a', '--replace', '--delimiter', '--eof', '--arg-file'],
+  timeout: ['-s', '--signal'],
+  stdbuf: ['-i', '-o', '-e', '--input', '--output', '--error'],
+  builtin: [],
+};
+/**
+ * Shells that run the command after a flag, and that flag: `cmd /c del x` (also `/cdel x`),
+ * `powershell -Command Remove-Item x` (PowerShell takes the beginning of a name, `-Comm`),
+ * `sh -c rm` (also among other letters, `bash -lc rm`).
+ */
+const POSIX_FLAG = /^-[a-z]*c[a-z]*$/;
+const POWERSHELL_FLAG = /^[-/]c(o(m(m(a(n(d)?)?)?)?)?)?$/;
+const SHELL_FLAGS: Record<string, RegExp> = {
+  cmd: /^\/[ckr]/,
+  powershell: POWERSHELL_FLAG,
+  pwsh: POWERSHELL_FLAG,
+  sh: POSIX_FLAG,
+  bash: POSIX_FLAG,
+  zsh: POSIX_FLAG,
+  dash: POSIX_FLAG,
+  ksh: POSIX_FLAG,
+  fish: POSIX_FLAG,
+};
+/** Options Git takes before the command it runs, and those of them that take a value: `git -C repo push`. */
+const GIT_VALUE_OPTIONS = new Set(['-c', '-C', '--git-dir', '--work-tree', '--namespace', '--config-env', '--exec-path', '--super-prefix'].map((option) => option.toLowerCase()));
+
+/**
+ * Takes away from the front of `words` what only runs what follows: a wrapper with its options,
+ * or a shell with its options up to the flag before its command. Returns what it took, which is
+ * a command of its own as well (a rule can forbid `sudo`); undefined when there is nothing to take.
+ */
+function unwrap(words: string[]): string[] | undefined {
+  const program = programName(words[0]!);
+  const valued = Object.hasOwn(WRAPPERS, program) ? WRAPPERS[program] : undefined;
+  if (valued) {
+    const taken = [program];
+    words.shift();
+    // The options of the wrapper, with their values, and the time of `timeout 5`, are not the command.
+    while (words.length && (words[0]!.startsWith('-') || /^\d/.test(words[0]!))) {
+      const option = words.shift()!;
+      taken.push(option);
+      if (option === '--') break;
+      if (valued.includes(option) && words.length) taken.push(words.shift()!);
+    }
+    return taken;
+  }
+  const flag = Object.hasOwn(SHELL_FLAGS, program) ? SHELL_FLAGS[program] : undefined;
+  const at = flag ? words.findIndex((word, i) => i > 0 && flag.test(word)) : -1;
+  // Only the shell's own options may stand before the flag.
+  if (at < 0 || words.slice(1, at).some((word) => !/^[-/]/.test(word))) return undefined;
+  // cmd reads its command also right after the flag: `/cdel x`.
+  const glued = program === 'cmd' ? words[at]!.slice(2) : '';
+  const taken = [program, ...words.splice(0, at + 1).slice(1)];
+  if (glued) {
+    taken[taken.length - 1] = taken.at(-1)!.slice(0, 2);
+    words.unshift(glued);
+  }
+  return taken;
+}
+
+/** Leaves out the options Git takes before its command, so that `git -C . push` is `git push`. */
+function withoutGitOptions(words: string[]): string[] {
+  if (words[0] !== 'git') return words;
+  let i = 1;
+  while (i < words.length && words[i]!.startsWith('-')) i += GIT_VALUE_OPTIONS.has(words[i]!) ? 2 : 1;
+  return [words[0], ...words.slice(i)];
+}
 
 /** A program as it is called, however it is written: `\rm`, `/bin/rm` and `rm.exe` are all `rm`. */
 const programName = (word: string) => word.replace(/^\\+/, '').split(/[\\/]/).pop()!.replace(/\.(exe|cmd|bat|com)$/, '');
@@ -162,16 +272,17 @@ function commandParts(command: string): string[][] {
   for (const part of lines.flatMap((line) => line.split(/(?:[;&|(){}`\u2028\u2029]|[^\P{Cc}\t])+|\$\(/u))) {
     const words = part.trim().split(/\s+/).filter(Boolean);
     for (;;) {
-      if (words.length && /^[a-z_]\w*=/.test(words[0]!)) words.shift();
-      else if (words.length && WRAPPERS.test(programName(words[0]!))) {
+      if (words.length && /^[a-z_]\w*=/.test(words[0]!)) {
         words.shift();
-        // The options of the wrapper, and the time of `timeout 5`, are not the command.
-        while (words.length && (words[0]!.startsWith('-') || /^\d/.test(words[0]!))) words.shift();
-      } else break;
+        continue;
+      }
+      const runner = words.length ? unwrap(words) : undefined;
+      if (!runner) break;
+      parts.push(runner);
     }
     if (!words.length) continue;
     words[0] = programName(words[0]!);
-    if (words[0]) parts.push(words);
+    if (words[0]) parts.push(withoutGitOptions(words));
   }
   return parts;
 }
@@ -186,8 +297,9 @@ function coversCommand(rule: string, command: string): boolean {
 export function isReadOnlyCommand(command: string): boolean {
   const prefix = commandPrefix(command);
   if (prefix === undefined) return false;
-  const whole = command.trim().toLowerCase().split(/\s+/).join(' ');
-  if (prefix.startsWith('git ') && GIT_NOT_READ_ONLY.test(whole)) return false;
+  const words = command.trim().toLowerCase().split(/\s+/);
+  const whole = words.join(' ');
+  if (words.slice(1).some(leavesFolder) || (prefix.startsWith('git ') && gitDoesMore(words))) return false;
   if (NOT_ONLY_LOOKING.test(whole)) return false;
   return READ_ONLY.has(prefix) || READ_ONLY_EXACT.has(whole);
 }
@@ -216,6 +328,29 @@ export function realPath(path: string, real: (path: string) => string = realpath
   }
 }
 
+/** Rules granted to some work, and what is granted where it was started. */
+interface GrantScope {
+  rules: readonly string[];
+  outer?: () => GrantScope | undefined;
+}
+
+/** A change in the folder the request names as free for its asker. */
+function inFreeFolder({ kind, subject, freeIn }: ApprovalRequest): boolean {
+  return kind === 'edit' && subject !== undefined && freeIn !== undefined && isWithin(realPath(subject), realPath(freeIn));
+}
+
+/**
+ * True when a link on the way from `base` down to `dir` leads somewhere else, or `dir` is not below
+ * `base` at all: a repository can bring `.brain/agent-memory` as a link to the user's keys.
+ */
+export function linkedAway(dir: string, base: string): boolean {
+  const below = relative(base, dir);
+  if (below.startsWith('..') || isAbsolute(below)) return true;
+  const expected = join(realPath(base), below);
+  const real = realPath(dir);
+  return !(isWithin(real, expected) && isWithin(expected, real));
+}
+
 /** Folders in which brain, Git and editors keep what runs or acts on its own: changed only after asking. */
 const PROTECTED_FOLDERS = new Set(['.git', '.brain', '.claude', '.vscode', '.idea', '.husky']);
 
@@ -235,6 +370,8 @@ export interface ApprovalRequest {
   sandboxed?: boolean;
   /** Shell: a command that only reads does more here (the repository's config names programs for it), so it is asked about. */
   notReadOnly?: boolean;
+  /** Edit: a folder where the asker may change files without a question (the notes of a sub-agent). Rules that forbid still hold. */
+  freeIn?: string;
   /** Who asks, when it is not the assistant the user is talking to: a sub-agent working in the background. */
   asker?: string;
   /**
@@ -245,6 +382,21 @@ export interface ApprovalRequest {
   mode?: 'default' | 'acceptEdits' | 'plan' | 'dontAsk' | 'bypassPermissions';
   /** Edit: the content the file is to have, so that the change can be shown in the editor. */
   proposed?: string;
+}
+
+/**
+ * The request to run `command` in `cwd`, for the shell tool, a watched command and the commands a
+ * skill runs as it is prepared alike. A reading command of Git is no such thing in a repository
+ * whose config names programs for it to start (see git-config.ts): it is asked about there.
+ */
+export function shellRequest(
+  command: string,
+  cwd: string,
+  fields: Omit<ApprovalRequest, 'kind' | 'subject' | 'notReadOnly'> = {},
+  runsPrograms: (cwd: string) => boolean = repositoryRunsPrograms,
+): ApprovalRequest {
+  const notReadOnly = /^\s*git\s/i.test(command) && isReadOnlyCommand(command) && runsPrograms(cwd);
+  return { kind: 'shell', subject: command, ...fields, ...(notReadOnly ? { notReadOnly } : {}) };
 }
 
 /** What the tools need of an `Approver`. */
@@ -273,8 +425,11 @@ export class Approver {
   private allowed: Set<string>;
   private asking: Set<string>;
   private denied: Set<string>;
-  /** Rules that hold for a while, e.g. while a skill is at work; a rule can be granted more than once. */
+  /** Rules that hold for a while, e.g. while a skill is at work in the conversation; a rule can be granted more than once. */
   private granted: string[] = [];
+  /** What is granted to the work at hand (see `withGrants`), by the async context it runs in; outside of one, `granted`. */
+  private readonly grantScopes = new AsyncLocalStorage<GrantScope>();
+  private readonly rootGrants: GrantScope = { rules: this.granted };
   private yes: boolean;
   private queue: Promise<unknown> = Promise.resolve();
   /** Folders in which files may be changed without asking, e.g. the notes the model keeps. */
@@ -296,9 +451,10 @@ export class Approver {
   dontAsk = false;
   /**
    * Shows a file change in the user's editor, where it is accepted or rejected, instead of
-   * asking in the terminal. Undefined when that did not work: then the terminal asks.
+   * asking in the terminal. Undefined when that did not work: then the terminal asks. `signal`
+   * takes the change back from the editor.
    */
-  reviewInEditor?: (file: string, proposed: string) => Promise<'accepted' | 'rejected' | undefined>;
+  reviewInEditor?: (file: string, proposed: string, signal?: AbortSignal) => Promise<'accepted' | 'rejected' | undefined>;
   /**
    * Asks someone else than the user: an MCP tool given with `--permission-prompt-tool`. It gets
    * the request and answers allow or deny, possibly with other input for the tool.
@@ -354,11 +510,30 @@ export class Approver {
     const forbidden = this.covering(this.denied, request, true);
     if (forbidden) return `the rule "${forbidden}" forbids it`;
     if (this.mode === 'plan' && !this.allowedInPlanMode(request)) return 'plan mode is on';
-    if (this.covering(this.asking, request, true) || !this.preApproved(request)) return 'it needs your approval';
+    if (this.covering(this.asking, request, true) || !this.preApproved(request, this.grantsInForce())) return 'it needs your approval';
     return null;
   }
 
-  /** Allows what the rules cover until the returned function is called. */
+  /**
+   * Runs `work` with what `rules` cover allowed: for it and for what it starts, not for other work
+   * that runs at the same time (a sub-agent in the background, the conversation). `inherit`: what is
+   * allowed where it starts holds in it too (while the function says so); a sub-agent in the
+   * background starts without that.
+   */
+  withGrants<T>(rules: string[], work: () => T, inherit: boolean | (() => boolean) = true): T {
+    const parent = this.grantScopes.getStore() ?? this.rootGrants;
+    const outer = inherit === true ? () => parent : inherit === false ? undefined : () => (inherit() ? parent : undefined);
+    return this.grantScopes.run({ rules: [...normalize(rules)], outer }, work);
+  }
+
+  /** What is granted to the work that runs right now. */
+  private grantsInForce(): string[] {
+    const rules: string[] = [];
+    for (let scope: GrantScope | undefined = this.grantScopes.getStore() ?? this.rootGrants; scope; scope = scope.outer?.()) rules.push(...scope.rules);
+    return rules;
+  }
+
+  /** Allows what the rules cover until the returned function is called, for the conversation and what works in it. */
   grant(rules: string[]): () => void {
     const added = [...normalize(rules)];
     this.granted.push(...added);
@@ -375,8 +550,10 @@ export class Approver {
    * Requests are handled one at a time.
    */
   request(request: ApprovalRequest): Promise<string | null> {
-    const scope = callScope.getStore(); // read now: by the time the request is decided, another call may be running
-    const run = this.queue.then(() => this.decide(request, scope)).then((answer) => {
+    // Read now: by the time the request is decided, another call may be running.
+    const scope = callScope.getStore();
+    const grants = this.grantsInForce();
+    const run = this.queue.then(() => this.decide(request, scope, grants)).then((answer) => {
       this.onDecided?.(request, answer, this.decidedBy, scope);
       if (answer !== null) this.onDenied?.(request, answer, scope);
       return answer;
@@ -422,10 +599,12 @@ export class Approver {
     if (kind === 'web') {
       const host = subject.toLowerCase();
       if (!strict) return has(`web:${host}`);
-      // "web:example.com" also covers "docs.example.com".
-      const labels = host.split('.');
+      // "web:example.com" also covers "docs.example.com", and the same host with a port or a closing dot:
+      // "example.com:8443" and "example.com." are example.com too.
+      const name = host.replace(/:\d*$/, '').replace(/\.+$/, '');
+      const labels = name.split('.');
       for (let i = 0; i < labels.length - 1; i++) if (set.has(`web:${labels.slice(i).join('.')}`)) return `web:${labels.slice(i).join('.')}`;
-      return has(`web:${host}`);
+      return has(`web:${name}`) ?? has(`web:${host}`);
     }
     if (kind === 'mcp') return has(`mcp:${subject.toLowerCase()}`) ?? (group ? has(`mcp:${group.toLowerCase()}`) : undefined);
     // A folder that was named covers everything below it.
@@ -456,22 +635,29 @@ export class Approver {
     const real = realPath(file);
     if (this.editFolders.never.some((dir) => isWithin(real, realPath(dir)))) return false;
     const home = this.editFolders.folders().map((dir) => realPath(dir)).find((dir) => isWithin(real, dir));
-    return home !== undefined && !relative(home, real).split(/[\\/]/).some((part) => PROTECTED_FOLDERS.has(part.toLowerCase()));
+    if (home === undefined) return false;
+    let parts = relative(home, real).split(/[\\/]/).map((part) => part.toLowerCase());
+    // A worktree of the session (.brain/worktrees/<name>) is a copy of the project: inside it the same folders are protected.
+    if (parts.length > 3 && parts[0] === '.brain' && parts[1] === 'worktrees') parts = parts.slice(3);
+    return !parts.some((part) => PROTECTED_FOLDERS.has(part));
   }
 
-  private preApproved(request: ApprovalRequest): boolean {
+  private preApproved(request: ApprovalRequest, grants: readonly string[]): boolean {
     const { kind, subject, sandboxed } = request;
     if (this.autoApprove) return true;
     if (kind === 'edit' && subject && this.freeFolders.some((dir) => isWithin(realPath(subject), realPath(dir)))) return true;
-    if (this.covering(this.allowed, request, false) || (this.granted.length && this.covering(this.granted, request, false))) return true;
+    if (inFreeFolder(request)) return true;
+    if (this.covering(this.allowed, request, false) || (grants.length && this.covering(grants, request, false))) return true;
     if (kind === 'shell' && sandboxed) return true;
     if (kind === 'edit') return this.mode === 'edits' && this.editableWithoutAsking(subject);
     return kind === 'shell' && subject !== undefined && !request.notReadOnly && isReadOnlyCommand(subject);
   }
 
   /** In plan mode only things that change nothing may happen. */
-  private allowedInPlanMode({ kind, subject, readOnly, notReadOnly }: ApprovalRequest): boolean {
-    if (kind === 'web' || kind === 'read') return true;
+  private allowedInPlanMode(request: ApprovalRequest): boolean {
+    const { kind, subject, readOnly, notReadOnly } = request;
+    // The notes of a sub-agent are not part of what is being planned.
+    if (kind === 'web' || kind === 'read' || inFreeFolder(request)) return true;
     if (kind === 'mcp') return Boolean(readOnly);
     return kind === 'shell' && subject !== undefined && !notReadOnly && isReadOnlyCommand(subject);
   }
@@ -482,8 +668,10 @@ export class Approver {
     return denial;
   }
 
-  private async decide(request: ApprovalRequest, scope?: CallScope): Promise<string | null> {
+  private async decide(request: ApprovalRequest, scope: CallScope | undefined, grants: readonly string[]): Promise<string | null> {
     const { kind, details, showAlways, subject, group } = request;
+    // A call stopped while its request waited behind others needs no decision any more.
+    if (scope?.signal?.aborted) return this.by('a stop', STOPPED);
     // What is forbidden stays forbidden, whatever else is allowed.
     const forbidden = this.covering(this.denied, request, true);
     if (forbidden) return this.by(`the rule "${forbidden}"`, forbiddenBy(forbidden));
@@ -493,7 +681,7 @@ export class Approver {
     // A rule, or a hook, can also ask for a question where none would be needed otherwise.
     const mustAsk = this.covering(this.asking, request, true) ?? (scope?.decision === 'ask' ? 'a hook' : undefined);
     const byMode = request.mode === 'bypassPermissions' || (request.mode === 'acceptEdits' && kind === 'edit' && this.editableWithoutAsking(subject));
-    if (!mustAsk && (scope?.decision === 'allow' || byMode || this.preApproved(request))) {
+    if (!mustAsk && (scope?.decision === 'allow' || byMode || this.preApproved(request, grants))) {
       if (showAlways && details) this.term.log(details);
       return this.by(scope?.decision === 'allow' ? 'a hook' : byMode ? 'the permission mode of a sub-agent' : 'a rule or the mode', null);
     }
@@ -512,7 +700,9 @@ export class Approver {
     if (this.reviewInEditor && kind === 'edit' && subject && request.proposed !== undefined && !request.asker) {
       this.onPrompt?.(`brain wants to change ${subject}; the change is shown in your editor`);
       this.term.log(pc.dim(`  The change is shown in your editor: accept or reject it there.`));
-      const verdict = await this.reviewInEditor(subject, request.proposed).catch(() => undefined);
+      const verdict = await this.reviewInEditor(subject, request.proposed, scope?.signal).catch(() => undefined);
+      // Stopped meanwhile: the editor took the change back, and nobody else is asked about it.
+      if (scope?.signal?.aborted) return this.by('a stop', STOPPED);
       if (verdict === 'accepted') return this.by('the user, in the editor', null);
       if (verdict === 'rejected') return this.by('the user, in the editor', DENIED);
     }

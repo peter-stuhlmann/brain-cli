@@ -89,6 +89,8 @@ export class StoredOAuth implements OAuthClientProvider {
   redirect = 'http://127.0.0.1/callback';
   /** Called with the page the user has to open. Without it, a server that wants a sign-in is an error. */
   onRedirect?: (url: URL) => void | Promise<void>;
+  /** The registration and the tokens as this connection last read or saved them: what the server refuses is one of these. */
+  private known: Pick<Stored, 'client' | 'tokens'> = {};
 
   constructor(
     private name: string,
@@ -121,7 +123,8 @@ export class StoredOAuth implements OAuthClientProvider {
   }
 
   clientInformation(): OAuthClientInformation | undefined {
-    return this.entry.client;
+    this.known.client = this.entry.client;
+    return this.known.client;
   }
 
   /** brain registers itself with each server it signs in to, so a refused registration may simply be done again. */
@@ -130,14 +133,17 @@ export class StoredOAuth implements OAuthClientProvider {
   }
 
   saveClientInformation(client: OAuthClientInformation): void {
+    this.known.client = client;
     this.update({ client });
   }
 
   tokens(): OAuthTokens | undefined {
-    return this.entry.tokens;
+    this.known.tokens = this.entry.tokens;
+    return this.known.tokens;
   }
 
   saveTokens(tokens: OAuthTokens): void {
+    this.known.tokens = tokens;
     this.update({ tokens });
   }
 
@@ -176,11 +182,21 @@ export class StoredOAuth implements OAuthClientProvider {
     this.update({ server });
   }
 
+  /**
+   * Forgets what the server refused. Another connection, or another brain, may have renewed the
+   * sign-in meanwhile (a refresh token is often good for one renewal only, so the slower of two
+   * renewals fails): what is stored then is not what was refused here, and it is kept.
+   */
   invalidateCredentials(scope: 'all' | 'client' | 'tokens' | 'verifier'): void {
-    if (scope === 'all') this.update({ client: undefined, tokens: undefined, verifier: undefined, state: undefined, server: undefined });
-    else if (scope === 'client') this.update({ client: undefined });
-    else if (scope === 'tokens') this.update({ tokens: undefined });
-    else this.update({ verifier: undefined });
+    const stored = this.entry;
+    const unchanged = (key: 'client' | 'tokens') => JSON.stringify(stored[key]) === JSON.stringify(this.known[key]);
+    if (scope === 'all') {
+      if (unchanged('client') && unchanged('tokens')) this.update({ client: undefined, tokens: undefined, verifier: undefined, state: undefined, server: undefined });
+    } else if (scope === 'verifier') {
+      this.update({ verifier: undefined });
+    } else if (unchanged(scope)) {
+      this.update({ [scope]: undefined });
+    }
   }
 }
 

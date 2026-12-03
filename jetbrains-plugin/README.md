@@ -6,7 +6,7 @@ Verbindet den Terminal-Agenten `brain` mit der IDE. Das Plugin läuft in PhpStor
 
 - **Datei und Auswahl:** brain weiß, welche Datei vorn liegt, welche Zeilen markiert sind und welche Dateien offen sind.
 - **Probleme:** brain kann die Fehler und Warnungen abfragen, die die IDE in geöffneten Dateien markiert hat.
-- **Änderungen als Diff:** Schlägt brain eine Änderung vor, öffnet sich ein Diff-Fenster der IDE: links die Datei, wie die IDE sie hat (bei einer neuen Datei nichts), rechts der Vorschlag. Mit *Accept* oder *Reject* wird entschieden; das Fenster anders zu schließen (Escape, Schließen-Knopf) zählt als „geschlossen“. Das Plugin schreibt nie selbst in eine Datei, es meldet brain nur die Entscheidung. Die rechte Seite lässt sich nicht bearbeiten.
+- **Änderungen als Diff:** Schlägt brain eine Änderung vor, öffnet sich ein Diff-Fenster der IDE: links die Datei, wie die IDE sie hat (bei einer neuen Datei nichts), rechts der Vorschlag. Mit *Accept* oder *Reject* wird entschieden; das Fenster anders zu schließen (Escape, Schließen-Knopf) zählt als „geschlossen“. Das Plugin schreibt nie selbst in eine Datei, es meldet brain nur die Entscheidung. Keine Seite lässt sich bearbeiten: links steht eine Kopie der Datei, damit nichts an brain vorbei in ihr landet. Kein Knopf ist vorausgewählt, Enter im Diff nimmt also nichts an.
 - **Aktionen** (im Menü *Tools → brain*):
   - *Start brain in Terminal* (`Strg+Alt+Umschalt+B`, macOS `Cmd+Alt+Umschalt+B`) öffnet einen Tab im Terminal der IDE und startet dort `brain`. Ein zweites Mal bringt denselben Tab nach vorn.
   - *Insert File Reference* tippt `@pfad/zur/datei#L10-20` für die aktuelle Auswahl ins Terminal, ohne Enter. Die Aktion steht auch im Kontextmenü des Editors.

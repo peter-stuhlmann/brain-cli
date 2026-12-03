@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import type { ToolSet } from 'ai';
+import { shellRequest } from '../approval.js';
 import { describeCall, renderError, renderResult } from '../display.js';
 import type { HookConfig, HookEvent, HookOutcome } from '../hooks.js';
 import type { ImageSink } from '../images.js';
@@ -246,7 +247,7 @@ export class SessionToolset {
   private async startMonitor(command: string, description: string, timeoutMs = 30 * 60_000): Promise<string> {
     const { opts, session } = this.host;
     const { approver, sandbox } = opts;
-    const denial = await approver.request({ kind: 'shell', subject: command, sandboxed: Boolean(sandbox) });
+    const denial = await approver.request(shellRequest(command, opts.cwd, { sandboxed: Boolean(sandbox) }));
     if (denial) return denial;
     const id = session.background.start(command, opts.cwd, sandbox ? { wrap: sandbox.wrap } : {});
     watchCommand(session.background, id, description, timeoutMs, (text) => this.host.deliverReport(text));

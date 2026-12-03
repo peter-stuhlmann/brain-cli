@@ -1,7 +1,6 @@
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
-import { installedFile, pluginsDir, pluginSecretsFile, PluginError, readJson, samePath, table, writeJson } from './plugin-common.js';
-import { readManifest } from './plugin-manifest.js';
+import { installedFile, pluginDataDir, pluginsDir, pluginSecretsFile, PluginError, readJson, samePath, table, writeJson } from './plugin-common.js';
 import { switchInScope, type Install, type ProjectScope, type Scope } from './plugin-project.js';
 
 /**
@@ -105,15 +104,9 @@ export function writeSecrets(secrets: Record<string, Record<string, ConfigValue>
 
 /** Takes an installed plugin away altogether: its files (unless they are a folder of the user), its record and the user's answers. */
 export function forget(installed: InstalledRecords, id: string, entry: Installed, keepData = false): void {
-  let name = entry.name;
-  try {
-    name = readManifest(rootOf(entry)).name;
-  } catch {
-    // its data is then looked for under the name it was listed as
-  }
   // A folder of the user that was added in place is left alone.
   if (!isAbsolute(entry.root)) rmSync(join(pluginsDir(), entry.root), { recursive: true, force: true });
-  if (!keepData) rmSync(join(pluginsDir(), 'data', name), { recursive: true, force: true });
+  if (!keepData) rmSync(pluginDataDir(id), { recursive: true, force: true });
   delete installed[id];
   const secrets = readSecrets();
   if (secrets[id]) {

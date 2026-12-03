@@ -17,6 +17,8 @@ describe('inline marks', () => {
     expect(inline('[**the** docs](https://example.com/__x__)')).toBe('<a href="#" data-link="https://example.com/__x__"><strong>the</strong> docs</a>');
     // Text that looks like a kept piece of markup is not one: NUL is left out.
     expect(inline('a\u00000\u0000b')).toBe('a0b');
+    // A bare address ends where a link right after it starts: both stay links, each to its own address.
+    expect(inline('see (https://x.com[y](https://z.com)')).toBe('see (<a href="#" data-link="https://x.com">https://x.com</a><a href="#" data-link="https://z.com">y</a>');
   });
 
   it('knows bold, italics, strikethrough, code and links', () => {

@@ -4,7 +4,7 @@ import { ConfigError } from './config.js';
 import { inside, PluginError, pluginsDir, pluginSecretsFile } from './plugin-common.js';
 import { installPlugin, prunePlugins, switchPlugin, uninstallPlugin, updatePlugin } from './plugin-install.js';
 import { readPluginInfo } from './plugin-manifest.js';
-import { addMarketplace, readMarketplaceFile, readMarketplaces, removeMarketplace, updateMarketplace, type Marketplace, type MarketplaceEntry, type MarketplaceRules } from './plugin-marketplaces.js';
+import { addMarketplace, marketplaceRefusal, readMarketplaceFile, readMarketplaces, removeMarketplace, updateMarketplace, type Marketplace, type MarketplaceEntry, type MarketplaceRules } from './plugin-marketplaces.js';
 import { pluginOptions, setPluginConfig, type PluginOption } from './plugin-options.js';
 import { describeContents, pluginParts } from './plugin-parts.js';
 import { describeScope, SCOPES, type ProjectScope, type Scope } from './plugin-project.js';
@@ -286,10 +286,14 @@ async function marketplaceCommand(args: string[], flags: Flags, term: Terminal, 
       return 0;
     }
     case 'update': {
-      const names = what ? [what] : Object.keys(readMarketplaces());
+      // Without a name: all of them, except those an administrator no longer allows, which are left as they are.
+      const known = Object.values(readMarketplaces());
+      const refused = what ? [] : known.filter((marketplace) => marketplaceRefusal(marketplace, rules));
+      for (const marketplace of refused) term.log(pc.yellow(`Not updated: ${marketplace.name}. ${marketplaceRefusal(marketplace, rules)}`));
+      const names = what ? [what] : known.filter((marketplace) => !refused.includes(marketplace)).map((marketplace) => marketplace.name);
       term.startSpinner('Fetching');
       try {
-        for (const name of names) await updateMarketplace(name);
+        for (const name of names) await updateMarketplace(name, rules);
       } finally {
         term.stopSpinner();
       }

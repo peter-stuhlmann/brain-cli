@@ -92,6 +92,23 @@ describe('a recording', () => {
     await vi.waitFor(() => expect(existsSync(dirname(program.started[0]!.args[0]!))).toBe(false));
   });
 
+  it('ends with brain, so the microphone is not left on, and forgets brain once it has ended', async () => {
+    const kills: string[] = [];
+    const program = fakeProgram((child, _out, how) => {
+      kills.push(how);
+      child.emit('close', null);
+    });
+    const exits = new EventEmitter();
+    Recording.start(spec('interrupt'), {}, program.run, 20, exits);
+    expect(exits.listenerCount('exit')).toBe(1);
+    exits.emit('exit');
+    expect(kills).toEqual(['kill']);
+    // One that ended before brain does is no longer listened for.
+    const done = Recording.start(spec('interrupt'), {}, program.run, 20, exits);
+    done.cancel();
+    await vi.waitFor(() => expect(exits.listenerCount('exit')).toBe(0));
+  });
+
   it('runs a real program', async () => {
     // A recorder that writes the file when its input ends, as the one of Windows does.
     const node: RecorderSpec = {
@@ -174,6 +191,24 @@ describe('the keys', () => {
     voice.space('', 0);
     voice.space('', 50);
     expect(voice.escape()).toBe(true);
+  });
+
+  it('throws a running recording away when the session ends, and stops waiting for a held Space', () => {
+    const session = voiceHost();
+    const voice = new VoiceInput(session.host);
+    voice.dispose(); // nothing runs: nothing to do
+    voice.mode = 'tap';
+    voice.space('');
+    expect(voice.recordingNow).toBe(true);
+    voice.dispose();
+    expect(voice.recordingNow).toBe(false);
+    expect(voice.escape()).toBe(false);
+    voice.mode = 'hold';
+    voice.space('', 0);
+    voice.space('', 50);
+    expect(voice.recordingNow).toBe(true);
+    voice.dispose();
+    expect(voice.recordingNow).toBe(false);
   });
 
   it('says what is missing: a model that writes down speech, or a program that records', () => {

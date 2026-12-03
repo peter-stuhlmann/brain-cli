@@ -9,8 +9,8 @@ import { DENIED, FORBIDDEN, PLAN_DENIED } from '../src/approval.js';
 import { describeCall, describeNestedCall, parseMcpName, renderError, renderResult, renderTodos, summarize, underCall } from '../src/display.js';
 import { editorCommand, editorLaunch, editThroughFile, runEditor } from '../src/external-editor.js';
 import { highlightLine, tokenize } from '../src/highlight.js';
-import { KeySplitter, PasteFilter } from '../src/input.js';
-import { classicSequence, editorSequence, loadKeybindings, parseKey } from '../src/keybindings.js';
+import { KeySplitter, MAX_PASTE_CHARS, PASTE_END_WAIT_MS, PasteFilter } from '../src/input.js';
+import { classicSequence, editorSequence, loadKeybindings, parseKey, type KeyStroke } from '../src/keybindings.js';
 import { box, preview } from '../src/layout.js';
 import { createLineEditor, endPosition, readHistory, remember, writeHistory, type LineEditor } from '../src/line-editor.js';
 import { MarkdownStream } from '../src/markdown.js';
@@ -19,7 +19,7 @@ import { PagerView } from '../src/pager.js';
 import { Spinner } from '../src/spinner.js';
 import { columnsOf, resolveIO, rowsOf } from '../src/terminal-io.js';
 import { appendToJsonList, stripJsonComments, terminalSetup } from '../src/terminal-setup.js';
-import { charWidth, cutStyled, errorMessage, markStyled, printable, showable, wrapPlain, wrapStyled } from '../src/text.js';
+import { charWidth, cutStyled, errorMessage, markStyled, printable, showable, width, wrapPlain, wrapStyled } from '../src/text.js';
 import {
   addThemes,
   COLOR,
@@ -47,7 +47,7 @@ afterEach(() => {
 });
 
 describe('menus as text and keys', () => {
-  const key = (name: string, extra: { ctrl?: boolean } = {}) => ({ name, ...extra });
+  const key = (name: string, extra: Partial<KeyStroke> = {}): KeyStroke => ({ key: name, ctrl: false, alt: false, shift: false, ...extra });
 
   it('draws the rows with the selected one marked, and leaves hints out where there is no room', () => {
     const rows = menuLines([{ label: 'one', hint: 'the first' }, { label: 'two' }], 1, 60).map(plain);
@@ -65,7 +65,7 @@ describe('menus as text and keys', () => {
     ];
     const menu = singleChoiceMenu(choices, 7); // an initial entry past the end means the last one
     expect(menu.keysHint).toContain('Enter to select');
-    expect(menu.press('\r', key('return'), false)).toEqual({ result: 'later', summary: 'Later' });
+    expect(menu.press('\r', key('enter'), false)).toEqual({ result: 'later', summary: 'Later' });
     expect(menu.press(undefined, key('down'), false)).toBe('redraw');
     expect(menu.press('\r', key('enter'), false)).toEqual({ result: 'yes', summary: 'Yes' });
     expect(menu.press('k', key('k'), false)).toBe('redraw');
@@ -78,10 +78,15 @@ describe('menus as text and keys', () => {
     expect(menu.press('9', key('9'), false)).toBeUndefined();
     expect(menu.press('x', key('x'), false)).toBeUndefined();
     expect(menu.press(undefined, key('f5'), false)).toBeUndefined();
+    expect(menu.press(undefined, undefined, false)).toBeUndefined();
+    // Keys held with Ctrl or Alt are no answers; Ctrl+J is the Enter some terminals send.
+    expect(menu.press(undefined, key('y', { ctrl: true }), false)).toBeUndefined();
+    expect(menu.press(undefined, key('j', { alt: true }), false)).toBeUndefined();
+    expect(menu.press('\n', key('j', { ctrl: true }), false)).toEqual({ result: 'yes', summary: 'Yes' });
     // While the user types a message, letters and digits are not answers, and j/k are not moves.
     expect(menu.press('y', key('y'), true)).toBeUndefined();
     expect(menu.press('j', key('j'), true)).toBeUndefined();
-    expect(singleChoiceMenu(choices, -3).press('\r', key('return'), false)).toEqual({ result: 'yes', summary: 'Yes' });
+    expect(singleChoiceMenu(choices, -3).press('\r', key('enter'), false)).toEqual({ result: 'yes', summary: 'Yes' });
   });
 
   it('ticks entries with Space, a digit or a key, and confirms them with Enter', () => {
@@ -91,7 +96,7 @@ describe('menus as text and keys', () => {
       { label: 'cherry', value: 3 },
     ]);
     expect(menu.keysHint).toContain('Space to tick');
-    expect(menu.press('\r', key('return'), false)).toEqual({ result: [], summary: 'none' });
+    expect(menu.press('\r', key('enter'), false)).toEqual({ result: [], summary: 'none' });
     expect(menu.press(' ', key('space'), false)).toBe('redraw');
     expect(menu.press('b', key('b'), false)).toBe('redraw');
     expect(menu.press('3', key('3'), false)).toBe('redraw');
@@ -419,6 +424,16 @@ describe('text', () => {
     expect(charWidth(0x41)).toBe(1);
   });
 
+  it('gives characters the columns the line editor gives them, so the cursor stands where the text ends', () => {
+    // Emoji shown as pictures take two columns (✅ ☕ 😀), those shown as text one (⚠ 🌡).
+    expect([0x2705, 0x2615, 0x1f600, 0x26a0, 0x1f321].map(charWidth)).toEqual([2, 2, 2, 1, 1]);
+    // A flag is two letters of two columns each; the parts of a joined emoji count one by one.
+    expect(width('🇩🇪')).toBe(4);
+    expect(width('👩‍💻')).toBe(4);
+    // Zero width space and the joiners take none; the soft hyphen takes its column.
+    expect([0x200b, 0x200d, 0x2060, 0xad].map(charWidth)).toEqual([0, 0, 0, 1]);
+  });
+
   it('keeps a lone Esc out of styled text and wraps where spaces fall at the end of a row', () => {
     expect(cutStyled('ab\x1bcd'.repeat(3), 4)).toBe('abc…');
     expect(wrapStyled('a\x1b', 5)).toEqual(['a']);
@@ -471,6 +486,53 @@ describe('keys and pastes', () => {
     filter.feed('\x1b[200~ \x1b[201~');
     filter.feed('\x1b[200~\x01\x02\x1b[201~');
     expect(forwarded).toEqual([]);
+  });
+
+  it('ends a marked paste whose end mark does not come, so the keys after it work again', () => {
+    vi.useFakeTimers();
+    try {
+      const forwarded: Array<[string, boolean]> = [];
+      const filter = new PasteFilter((text, pasted) => forwarded.push([text, pasted]));
+      let empty = 0;
+      filter.onEmptyPaste = () => empty++;
+      filter.feed('\x1b[200~half a');
+      vi.advanceTimersByTime(PASTE_END_WAIT_MS - 1);
+      filter.feed(' paste'); // more of it: the wait begins again
+      vi.advanceTimersByTime(PASTE_END_WAIT_MS - 1);
+      expect(forwarded).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(forwarded).toEqual([['half a paste', true]]);
+      filter.feed('x');
+      expect(forwarded.at(-1)).toEqual(['x', false]);
+      // A start mark alone is an empty paste once the wait is over.
+      filter.feed('\x1b[200~');
+      vi.advanceTimersByTime(PASTE_END_WAIT_MS);
+      expect(empty).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('finds an end mark cut into pieces, and ends a paste that grows too large', () => {
+    const forwarded: Array<[string, boolean]> = [];
+    const filter = new PasteFilter((text, pasted) => forwarded.push([text, pasted]));
+    filter.feed('\x1b[200~ab');
+    filter.feed('c\x1b[2');
+    filter.feed('01');
+    filter.feed('~d');
+    expect(forwarded).toEqual([['abc', true], ['d', false]]);
+    // The rest a character at a time, as a slow connection may bring it.
+    filter.feed('\x1b[200~');
+    for (const char of 'xy\x1b[201~') filter.feed(char);
+    expect(forwarded.at(-1)).toEqual(['xy', true]);
+    filter.feed('\x1b[200~');
+    filter.feed('z'.repeat(MAX_PASTE_CHARS));
+    expect(forwarded).toHaveLength(3);
+    filter.feed('z');
+    expect(forwarded.at(-1)).toEqual([`[Pasted text #1 ${MAX_PASTE_CHARS + 1} chars]`, true]);
+    expect(filter.expand(forwarded.at(-1)![0])).toHaveLength(MAX_PASTE_CHARS + 1);
+    filter.feed('typed');
+    expect(forwarded.at(-1)).toEqual(['typed', false]);
   });
 
   it('has nothing to pass on when nothing is held back', () => {

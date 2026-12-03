@@ -40,7 +40,8 @@ button {
 
 button:focus-visible,
 textarea:focus-visible,
-input:focus-visible {
+input:focus-visible,
+.question:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: 1px;
 }
@@ -458,6 +459,12 @@ td {
   margin-top: 4px;
   padding: 0;
   color: var(--vscode-textLink-foreground);
+}
+
+/* "Start again" of a brain that was started again since. */
+.note .link:disabled {
+  color: var(--muted);
+  cursor: default;
 }
 
 .meta {

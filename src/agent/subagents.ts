@@ -1,12 +1,12 @@
 import { existsSync } from 'node:fs';
-import { isAbsolute, join, relative } from 'node:path';
+import { join, relative } from 'node:path';
 import { experimental_createSteering as createSteering, isStepCount, streamText, tool, type LanguageModel, type ModelMessage, type ToolSet } from 'ai';
 import { z } from 'zod';
 import type { AgentOptions } from './options.js';
 import { agentKind, BUILT_IN_AGENTS, READ_ONLY_AGENTS, type AgentDefinition } from '../agents.js';
-import { realPath, type Approval } from '../approval.js';
+import { linkedAway, type Approval } from '../approval.js';
 import { ContextTrimmer, estimateTokens } from '../compact.js';
-import { DEFAULT_CONTEXT_WINDOW, type Effort, type ResolvedProfile } from '../config.js';
+import { configDir, DEFAULT_CONTEXT_WINDOW, type Effort, type ResolvedProfile } from '../config.js';
 import { snapshotEnvironment, withContext } from '../context.js';
 import { describeNestedCall } from '../display.js';
 import type { HookConfig, HookEvent, HookOutcome } from '../hooks.js';
@@ -143,12 +143,6 @@ export interface SubAgentHost {
   /** Gives a report to the main assistant: into the running turn, or with the next one. */
   deliverReport(text: string): void;
   notify(type: 'agent_completed', message: string): void;
-}
-
-/** True when `file` is `dir` or lies below it, with links followed: a link in the folder must not lead out of it. */
-function isInside(file: string, dir: string): boolean {
-  const path = relative(realPath(dir), realPath(file));
-  return path === '' || (!path.startsWith('..') && !isAbsolute(path));
 }
 
 /** The colour a sub-agent is shown in, by the name its definition gives. */
@@ -301,7 +295,7 @@ export class SubAgents {
       execute: (task: TaskInput, { abortSignal, toolCallId }) => {
         if (!main) return this.run(task, abortSignal, depth, { parent, live: inherit, callId: toolCallId });
         const definition = own.find((agent) => agent.name === agentKind(task.type));
-        return this.launch(task, Boolean(task.background || definition?.background), abortSignal, [], toolCallId);
+        return this.launch(task, Boolean(task.background || definition?.background), abortSignal, toolCallId);
       },
     });
   }
@@ -349,13 +343,14 @@ export class SubAgents {
     const images = imageSink(() => steering);
     // A sub-agent that only reads starts no others, and the levels end somewhere.
     const mayDelegate = !readOnly && depth < (host.opts.maxTaskDepth ?? DEFAULT_TASK_DEPTH);
-    // Notes it keeps across sessions, if its definition asks for that: it may write them without asking.
+    // Notes it keeps across sessions, if its definition asks for that: it may write them without asking, unless
+    // a rule forbids it, or a link on the way to the folder (brought by the repository) leads somewhere else.
     const memory = custom?.memory ? agentMemoryDir(custom, host.opts.cwd) : undefined;
+    const freeIn = memory && !linkedAway(memory, custom?.memory === 'user' ? configDir() : host.opts.cwd) ? { freeIn: memory } : {};
     const approver: Approval = {
       request: (request) => {
-        if (memory && request.kind === 'edit' && request.subject && isInside(request.subject, memory)) return Promise.resolve(null);
         const mode = custom?.permissionMode && custom.permissionMode !== 'default' ? { mode: custom.permissionMode } : {};
-        return host.opts.approver.request({ ...request, ...(live.asker ? { asker: live.asker } : {}), ...mode });
+        return host.opts.approver.request({ ...request, ...(live.asker ? { asker: live.asker } : {}), ...mode, ...freeIn });
       },
     };
     // MCP servers of its own, if its definition names some; they are closed when it is done.
@@ -570,13 +565,14 @@ export class SubAgents {
   /**
    * Starts a sub-agent that works on its own while the conversation goes on. Returns what the
    * model is told right away; the report follows as a message when the sub-agent is done.
-   * `grant` is what it may do without asking, e.g. what the skill it works on allows.
+   * `grant` is what it may do without asking, e.g. what the skill it works on allows: that alone,
+   * not what is allowed for the conversation while it is at work, nor the other way round.
    */
   startInBackground(input: TaskInput, grant: string[] = [], callId?: string): string {
     this.definition(agentKind(input.type)); // an unknown kind is refused at once, not later in a report
     const { description, abort, stats, progress } = this.prepare(input);
-    const work = this.run(input, abort.signal, 1, { live: { quiet: true, asker: description }, stats, callId, progress });
-    return this.intoBackground(description, input, work, abort, stats, progress, grant, false);
+    const work = this.host.opts.approver.withGrants(grant, () => this.run(input, abort.signal, 1, { live: { quiet: true, asker: description }, stats, callId, progress }), false);
+    return this.intoBackground(description, input, work, abort, stats, progress, false);
   }
 
   /** What every sub-agent of the main assistant starts with: its name, a way of its own to be stopped, and its numbers. */
@@ -591,17 +587,18 @@ export class SubAgents {
    * Otherwise it waits for the report, unless the user moves the sub-agent to the background
    * meanwhile (Ctrl+B): then it returns at that moment, and the sub-agent goes on working.
    */
-  private launch(input: TaskInput, background: boolean, turn: AbortSignal | undefined, grant: string[], callId: string): Promise<string> | string {
-    if (background) return this.startInBackground(input, grant, callId);
+  private launch(input: TaskInput, background: boolean, turn: AbortSignal | undefined, callId: string): Promise<string> | string {
+    if (background) return this.startInBackground(input, [], callId);
     this.definition(agentKind(input.type));
     const { description, abort, stats, progress } = this.prepare(input);
     const live: TaskLive = { quiet: false };
-    const work = this.run(input, abort.signal, 1, { live, stats, callId, progress });
+    // While the turn waits for it, what is allowed in the turn holds for it; moved to the background, no more.
+    const work = this.host.opts.approver.withGrants([], () => this.run(input, abort.signal, 1, { live, stats, callId, progress }), () => !live.quiet);
     const { detachables } = this.host;
     return new Promise<string>((resolve, reject) => {
       const stop = () => abort.abort();
-      if (turn?.aborted) stop();
-      else turn?.addEventListener('abort', stop, { once: true });
+      // A call whose turn was stopped already does not get here (see tool-wrapper.ts): the stop comes later.
+      turn?.addEventListener('abort', stop, { once: true });
       const settle = () => {
         detachables.delete(move);
         turn?.removeEventListener('abort', stop);
@@ -610,7 +607,7 @@ export class SubAgents {
         settle();
         live.quiet = true;
         live.asker = description;
-        resolve(this.intoBackground(description, input, work, abort, stats, progress, grant, true));
+        resolve(this.intoBackground(description, input, work, abort, stats, progress, true));
         return `the sub-agent "${description}"`;
       };
       detachables.add(move);
@@ -619,18 +616,16 @@ export class SubAgents {
   }
 
   /** Lets a sub-agent that is at work go on in the background, and returns what the model is told about that. */
-  private intoBackground(description: string, input: TaskInput, work: Promise<string>, abort: AbortController, stats: TaskStats, progress: { text: string }, grant: string[], moved: boolean): string {
+  private intoBackground(description: string, input: TaskInput, work: Promise<string>, abort: AbortController, stats: TaskStats, progress: { text: string }, moved: boolean): string {
     const { host } = this;
     const { term } = host.opts;
     const id = `task${++this.backgroundCount}`;
-    const release = host.opts.approver.grant(grant);
     const done = work
       .then(
         (report) => ({ report, failed: false }),
         (err: unknown) => ({ report: errorText(err), failed: true }),
       )
       .then(({ report, failed }) => {
-        release();
         this.inBackground.delete(id);
         if (abort.signal.aborted) return; // stopped on purpose: there is nothing to report
         term.section();

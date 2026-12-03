@@ -1222,7 +1222,7 @@ describe('headless.ts', () => {
     expect(() => readInputLine('{oops')).toThrow('The input stream has a line that is not JSON: {oops');
   });
 
-  const result = { sessionId: 's', ok: true, subtype: 'success' as const, result: 'done', started: Date.now(), turns: 1, usage: { requests: 1, input: 3, cached: 1, cacheWrite: 0, output: 2 }, cost: 0 };
+  const result = { sessionId: 's', ok: true, subtype: 'success' as const, interrupted: false, result: 'done', started: Date.now(), turns: 1, usage: { requests: 1, input: 3, cached: 1, cacheWrite: 0, output: 2 }, cost: 0 };
   const init = { sessionId: 's', cwd: '/w', model: 'm', tools: ['read_file'], mcpServers: [], permissionMode: 'default', slashCommands: [], agents: [], skills: [], plugins: [], outputStyle: 'default', version: '0.7.0' };
 
   it('HeadlessOutput writes nothing for text, only the result for json', () => {

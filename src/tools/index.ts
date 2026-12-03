@@ -5,8 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { tool, type ToolSet } from 'ai';
 import { structuredPatch } from 'diff';
 import { z } from 'zod';
-import { isReadOnlyCommand, realPath, type Approval } from '../approval.js';
-import { repositoryRunsPrograms } from '../git-config.js';
+import { realPath, shellRequest, type Approval } from '../approval.js';
 import { showable, width } from '../text.js';
 import { pc, theme } from '../ui.js';
 import { applyEdit, clip, globMatcher, listFiles, looksBinary, ToolError } from './files.js';
@@ -213,6 +212,14 @@ async function withProblems(ctx: ToolContext, file: string, result: string): Pro
   return problems ? `${result}\n\n${problems}` : result;
 }
 
+/**
+ * A path on another computer, as Windows writes it: `\\host\share`, `//host/share`, `\\?\UNC\…`.
+ * Looking at one makes Windows connect to that computer and log on there with the user's account.
+ */
+export function isNetworkPath(path: string, platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'win32' && /^[\\/]{2}/.test(path);
+}
+
 /** True for the error of a file that does not exist. */
 const isMissing = (err: unknown) => err instanceof Error && 'code' in err && err.code === 'ENOENT';
 
@@ -234,14 +241,20 @@ export function createTools(ctx: ToolContext): ToolSet {
    * private files (keys, other projects) are not sent to the model unnoticed.
    * Returns the denial text, or null when the path may be read.
    */
-  async function mayRead(path: string, isFolder: boolean): Promise<string | null> {
+  async function mayRead(path: string, isFolder: boolean | (() => Promise<boolean>)): Promise<string | null> {
+    const folders = [ctx.cwd, ...(ctx.directories?.() ?? [])];
+    // A network path is not looked at before the question: Windows would connect to that computer and log on there.
+    if (isNetworkPath(path) && !folders.some((dir) => within(dir, path))) return ctx.approver.request({ kind: 'read', subject: path });
     // Where the file really is: a link in the project can point at a key anywhere on the disk.
     const real = realPath(path);
-    for (const dir of [ctx.cwd, ...(ctx.directories?.() ?? [])]) {
-      const inside = relative(realPath(dir), real);
-      if (!inside.startsWith('..') && !isAbsolute(inside)) return null;
-    }
-    return ctx.approver.request({ kind: 'read', subject: isFolder ? real : dirname(real) });
+    for (const dir of folders) if (within(realPath(dir), real)) return null;
+    const folder = typeof isFolder === 'boolean' ? isFolder : await isFolder();
+    return ctx.approver.request({ kind: 'read', subject: folder ? real : dirname(real) });
+  }
+
+  /** Asks before a file on another computer is changed, as before it is read: looking at it already logs on there. */
+  async function mayChange(file: string): Promise<string | null> {
+    return isNetworkPath(file) ? mayRead(file, false) : null;
   }
 
   /**
@@ -263,11 +276,23 @@ export function createTools(ctx: ToolContext): ToolSet {
     return readText(file);
   }
 
-  /** Writes a file after the user agreed. Returns the denial text if they did not. */
-  async function change(file: string, before: string | null, after: string): Promise<string | null> {
+  /** Whether the file is as it was when the change was made from it: there or not, and not saved since it was read. */
+  async function unchanged(file: string, before: string | null): Promise<boolean> {
+    // A file that cannot be looked at counts as not there; writing it then says why it cannot be written.
+    const time = await modified(file).catch(() => null);
+    return time === null ? before === null : before !== null && time === ctx.seen.get(file);
+  }
+
+  /**
+   * Writes a file after the user agreed. Returns the denial text if they did not. Nothing is
+   * written once the turn was stopped, nor over what the user saved while the question was open.
+   */
+  async function change(file: string, before: string | null, after: string, signal: AbortSignal | undefined): Promise<string | null> {
     const shown = file.toLowerCase().endsWith('.ipynb') ? renderDiff(safeNotebook(before ?? ''), safeNotebook(after)) : renderDiff(before ?? '', after);
     const denial = await ctx.approver.request({ kind: 'edit', subject: file, details: shown, showAlways: true, proposed: after });
     if (denial) return denial;
+    if (signal?.aborted) throw new ToolError(`The turn was stopped before ${rel(file)} was written; nothing was written.`);
+    if (!(await unchanged(file, before))) throw new ToolError(`${rel(file)} was changed on disk while the change waited for approval, so it was not written. Read it again before changing it.`);
     ctx.backup(file, before);
     await mkdir(dirname(file), { recursive: true });
     await writeFile(file, after, 'utf8');
@@ -369,11 +394,14 @@ export function createTools(ctx: ToolContext): ToolSet {
       execute: async ({ pattern, path, glob, ignore_case, context, files_only }) => {
         const re = new RegExp(pattern, ignore_case ? 'i' : '');
         const root = abs(path ?? '.');
-        const info = await stat(root);
-        const denial = await mayRead(root, info.isDirectory());
+        const denial = await mayRead(root, async () => (await stat(root)).isDirectory());
         if (denial) return denial;
+        const info = await stat(root);
         const wanted = glob ? globMatcher(glob) : () => true;
         const files = info.isFile() ? [root] : (await listFiles(root)).filter(wanted).map((file) => resolve(root, file));
+        // Like ripgrep, nothing is read through a link that leads out of the folder searched: Git lists
+        // what is behind a link (on Windows even through a folder link), and it can be a key anywhere.
+        const top = realPath(root);
         const around = context ?? 0;
         const out: string[] = [];
         let hits = 0;
@@ -381,6 +409,7 @@ export function createTools(ctx: ToolContext): ToolSet {
 
         for (const file of files) {
           if (hits >= LIMIT) break;
+          if (!within(top, realPath(file))) continue;
           let text: string;
           try {
             text = await readText(file);
@@ -414,11 +443,13 @@ export function createTools(ctx: ToolContext): ToolSet {
       description:
         'Create a file or replace its entire content. Parent directories are created. An existing file must have been read first. For small changes prefer edit_file.',
       inputSchema: z.object({ path: z.string(), content: z.string() }),
-      execute: async ({ path, content }) => {
+      execute: async ({ path, content }, { abortSignal }) => {
         const file = abs(path);
+        const away = await mayChange(file);
+        if (away) return away;
         const before = await currentContent(file);
         if (before === content) return 'File already has exactly this content; nothing written.';
-        const denial = await change(file, before, content);
+        const denial = await change(file, before, content, abortSignal);
         if (denial) return denial;
         const lineCount = content.split('\n').length - (content.endsWith('\n') ? 1 : 0);
         return withProblems(ctx, file, `${before === null ? 'Created' : 'Overwrote'} ${rel(file)} (${lineCount} ${lineCount === 1 ? 'line' : 'lines'}).`);
@@ -436,12 +467,14 @@ export function createTools(ctx: ToolContext): ToolSet {
         new_string: z.string().describe('Replacement text'),
         replace_all: z.boolean().optional().describe('Replace every occurrence'),
       }),
-      execute: async ({ path, old_string, new_string, replace_all }) => {
+      execute: async ({ path, old_string, new_string, replace_all }, { abortSignal }) => {
         const file = abs(path);
+        const away = await mayChange(file);
+        if (away) return away;
         const before = await currentContent(file);
         if (before === null) throw new ToolError(`${rel(file)} does not exist. Use write_file to create it.`);
         const after = applyEdit(before, old_string, new_string, replace_all);
-        return (await change(file, before, after)) ?? withProblems(ctx, file, `Edited ${rel(file)}.`);
+        return (await change(file, before, after, abortSignal)) ?? withProblems(ctx, file, `Edited ${rel(file)}.`);
       },
     }),
 
@@ -456,15 +489,17 @@ export function createTools(ctx: ToolContext): ToolSet {
         cell_type: z.enum(['code', 'markdown']).optional().describe('For insert (needed) or to change the kind of a cell'),
         edit_mode: z.enum(['replace', 'insert', 'delete']).optional().describe('Default replace'),
       }),
-      execute: async ({ notebook_path, cell_id, new_source, cell_type, edit_mode }) => {
+      execute: async ({ notebook_path, cell_id, new_source, cell_type, edit_mode }, { abortSignal }) => {
         const file = abs(notebook_path);
         if (!file.toLowerCase().endsWith('.ipynb')) throw new ToolError('notebook_edit is for .ipynb files. Use edit_file for others.');
+        const away = await mayChange(file);
+        if (away) return away;
         const before = await currentContent(file);
         if (before === null) throw new ToolError(`${rel(file)} does not exist.`);
         const after = editNotebook(before, { cellId: cell_id, source: new_source, cellType: cell_type, mode: edit_mode });
         if (after === before) return 'The notebook already has exactly this content; nothing written.';
         const what = edit_mode === 'delete' ? 'Deleted the cell' : edit_mode === 'insert' ? 'Inserted a cell' : 'Changed the cell';
-        return (await change(file, before, after)) ?? withProblems(ctx, file, `${what} in ${rel(file)}.`);
+        return (await change(file, before, after, abortSignal)) ?? withProblems(ctx, file, `${what} in ${rel(file)}.`);
       },
     }),
 
@@ -489,9 +524,7 @@ export function createTools(ctx: ToolContext): ToolSet {
         // A command with characters that are not plain text is shown in full as well: they could hide part of it.
         const cutOff = command.includes('\n') || command.length > terminalColumns() - 12 || showable(command) !== command;
         const details = cutOff ? `  ${pc.dim('$')} ${showable(command).split('\n').join('\n    ')}` : undefined;
-        // A reading command of Git is no such thing in a repository whose config names programs for it to start.
-        const repositoryPrograms = /^\s*git\s/i.test(command) && isReadOnlyCommand(command) && (ctx.repositoryRunsPrograms ?? repositoryRunsPrograms)(ctx.cwd);
-        const denial = await ctx.approver.request({ kind: 'shell', details, subject: command, sandboxed, ...(repositoryPrograms ? { notReadOnly: true } : {}) });
+        const denial = await ctx.approver.request(shellRequest(command, ctx.cwd, { details, sandboxed }, ctx.repositoryRunsPrograms));
         if (denial) return denial;
         const options: ShellOptions = sandbox ? { wrap: sandbox.wrap } : {};
         if (background) {

@@ -41,6 +41,8 @@ export class FakeHttpMcp {
   instructions?: string;
   /** Methods that get no answer at all, to see time limits work. */
   hanging = new Set<string>();
+  /** Methods that answer only after so many milliseconds. */
+  slow = new Map<string, number>();
   /** Every request with an id, in order. */
   received: Received[] = [];
   /** Set to answer every request with 401, as a server that wants a sign-in does. */
@@ -90,6 +92,8 @@ export class FakeHttpMcp {
       this.waiting.push(response);
       return;
     }
+    const wait = this.slow.get(message.method) ?? 0;
+    await new Promise((done) => setTimeout(done, wait));
     const reply = (result: unknown) => json(200, { jsonrpc: '2.0', id: message.id, result });
     const fail = (code: number, text: string) => json(200, { jsonrpc: '2.0', id: message.id, error: { code, message: text } });
     if (message.method === 'initialize') {

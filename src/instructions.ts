@@ -227,12 +227,21 @@ function firstFile(dir: string, names: string[]): string | undefined {
 }
 
 /**
- * The folders whose files apply to `cwd`, top down: from the project root (the nearest folder
- * with a `.git` entry) to `cwd`. Outside a project that is `cwd` alone.
+ * True when Git takes `dir` for the root of a repository: its `.git` is a file (a worktree, a
+ * submodule) or a folder with a HEAD. An empty `.git`, as the sandbox makes on Linux, is none.
+ */
+function isRepositoryRoot(dir: string): boolean {
+  const git = join(dir, '.git');
+  return kindOf(git) === 'file' || existsSync(join(git, 'HEAD'));
+}
+
+/**
+ * The folders whose files apply to `cwd`, top down: from the project root (the nearest root of
+ * a repository) to `cwd`. Outside a project that is `cwd` alone.
  */
 function projectFolders(cwd: string): string[] {
   const folders = [cwd];
-  for (let dir = cwd; !existsSync(join(dir, '.git')); dir = dirname(dir)) {
+  for (let dir = cwd; !isRepositoryRoot(dir); dir = dirname(dir)) {
     if (dirname(dir) === dir) return [cwd];
     folders.unshift(dirname(dir));
   }

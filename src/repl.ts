@@ -131,9 +131,13 @@ export async function runRepl(ctx: ReplOptions, firstPrompt?: string, firstUntyp
   const stop = () => {
     if (!turn) return;
     turn.abort();
-    // What was queued is not sent after a stop. It goes back into the input line instead of being lost.
+    // What was queued is not sent after a stop. It goes back into the input line, each message a
+    // line of its own before what is typed there, instead of being lost.
     const waiting = queue.splice(0).map((entry) => entry.text);
-    if (waiting.length && !term.currentLine) term.typeInto(waiting.join(' '));
+    if (!waiting.length) return;
+    const draft = term.currentLine;
+    term.clearLine();
+    term.typeInto([...waiting, draft].filter(Boolean).join('\n'));
   };
   // Speech input: Space on an empty line records, Esc throws a recording away (see voice.ts).
   const voice = new VoiceInput({
@@ -158,7 +162,14 @@ export async function runRepl(ctx: ReplOptions, firstPrompt?: string, firstUntyp
     clearTimeout(idleTimer);
     term.cancelQuestion();
   };
-  term.onInterrupt = () => {
+  term.onInterrupt = (at) => {
+    // Ctrl+C throws a recording away, as Esc does.
+    if (voice.escape()) return;
+    // It cancelled a question of the turn: the turn stops, and the draft below stays as it is.
+    if (at === 'question') {
+      stop();
+      return;
+    }
     if (term.currentLine) term.clearLine();
     else if (busy) stop();
     else if (Date.now() - interruptedAt < timing.exitPressMs) leave();
@@ -467,10 +478,11 @@ export async function runRepl(ctx: ReplOptions, firstPrompt?: string, firstUntyp
     submit([...lines, answer].join('\n'));
   }
 
-  // Leaving: stop what is running and let it finish cleanly.
+  // Leaving: stop what is running and let it finish cleanly. A recording that runs ends, so the microphone is not left on.
   exiting = true;
   clearInterval(ticker);
   clearTimeout(idleTimer);
+  voice.dispose();
   turn?.abort();
   await work;
   // A guess the last answer asked for is not waited for.

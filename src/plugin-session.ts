@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { archiveCache, NAME, sha256, table } from './plugin-common.js';
+import { archiveCache, isPluginId, sha256, table } from './plugin-common.js';
 import { ARCHIVE_NAME, isPluginArchive, isWebAddress, moveFolder, nameFromAddress, pluginFolderIn, readArchive, readArchiveFile, unpackArchive } from './plugin-fetch.js';
 import { dependenciesOf, manifestOr, readManifest, type Plugin, type PluginDependency, type PluginManifest } from './plugin-manifest.js';
 import { projectMarketplaces } from './plugin-marketplaces.js';
@@ -17,15 +17,20 @@ import { versionSatisfies } from './plugin-versions.js';
 export interface LoadOptions {
   /** The project folder. Its `.brain/settings.json` and `.brain/settings.local.json` switch plugins on and off for it. */
   cwd?: string;
-  /** In place of reading those two files: `enabledPlugins` of the settings, after they were laid over each other. */
-  enabledPlugins?: Record<string, boolean>;
+  /** Which of those two files have a say (`--setting-sources`); both when not given. */
+  scopes?: readonly ProjectScope[];
+  /**
+   * The user agreed to what the project does on its own. Only then does a plugin run that the
+   * project switches on: its hooks, servers and programs act without asking. Off always holds.
+   */
+  agreed?: boolean;
 }
 
 /** A plugin the settings switch on that is not installed on this computer. */
 export interface MissingPlugin {
   id: string;
   /** The settings file of the project that names it. */
-  scope?: ProjectScope;
+  scope: ProjectScope;
   /** Where its marketplace is, if the project says so. */
   marketplace?: string;
 }
@@ -69,27 +74,23 @@ function sessionPlugin(dir: string): Plugin {
   return { ...readManifest(root), root, source: '--plugin-dir', enabled: true };
 }
 
-/** Whether an id a settings file names can be the id of a plugin at all: "name" or "name@marketplace". */
-const isPluginId = (id: string) => {
-  const parts = id.split('@');
-  return parts.length <= 2 && parts.every((part) => NAME.test(part));
-};
-
 /**
  * The plugins of a session: the installed ones that are switched on, and the folders
  * given with `--plugin-dir`, which win over an installed plugin of the same name. In
  * place of a folder an archive may be given (a .zip or .tar.gz file), or a plugin that
  * was made ready already (`loadPluginArchive`).
  *
- * With the project folder (or its settings) the project has a say: a plugin its settings
- * switch on or off is on or off there, whatever the user set for all projects.
+ * With the project folder the project has a say: a plugin its settings switch off is off
+ * there, whatever the user set for all projects; one they switch on is on there once the user
+ * agreed to what the project does on its own (`agreed`). Only the folder alone is not agreed to.
  */
 export function loadPlugins(sessionDirs: Array<string | Plugin> = [], project?: string | LoadOptions): LoadedPlugins {
   const options: LoadOptions = typeof project === 'string' ? { cwd: project } : (project ?? {});
   const problems: string[] = [];
   const notes: string[] = [];
   const missing: MissingPlugin[] = [];
-  const switches = switchesFor(options);
+  const said = options.cwd ? projectSwitches(options.cwd, options.scopes) : table<Switch>({});
+  const switches = options.agreed ? said : withoutOn(said);
   const installed = readInstalled();
   const byName = new Map<string, Plugin>();
   for (const [id, entry] of Object.entries(installed)) {
@@ -105,12 +106,13 @@ export function loadPlugins(sessionDirs: Array<string | Plugin> = [], project?: 
     }
   }
   const sources = options.cwd ? projectMarketplaces(options.cwd) : {};
-  for (const [id, decided] of Object.entries(switches)) {
+  // Installing is the user's own step, so what the project would like installed is said before they agreed to it, too.
+  for (const [id, decided] of Object.entries(said)) {
     // What a settings file names is only passed on where it can be the name of a plugin at all.
     if (!decided.on || installed[id] || !isPluginId(id)) continue;
     const [, market = ''] = id.split('@');
     missing.push({ id, scope: decided.scope, marketplace: sources[market] });
-    problems.push(`${decided.scope ? 'This project uses' : 'The settings switch on'} the plugin "${id}", which is not installed here. Install it with: brain plugin install ${id}${decided.scope ? ` --scope ${decided.scope}` : ''}`);
+    problems.push(`This project uses the plugin "${id}", which is not installed here. Install it with: brain plugin install ${id} --scope ${decided.scope}`);
   }
   for (const given of sessionDirs) {
     try {
@@ -138,13 +140,9 @@ export function loadPlugins(sessionDirs: Array<string | Plugin> = [], project?: 
   return { plugins: [...byName.values()].sort((a, b) => a.name.localeCompare(b.name)), problems, missing, notes };
 }
 
-/** What switches plugins on and off for a session besides the user: the settings given, else those of the project, else nothing. */
-function switchesFor(options: LoadOptions): Record<string, Switch> {
-  if (options.enabledPlugins) {
-    const given = Object.entries(options.enabledPlugins).filter((pair) => typeof pair[1] === 'boolean');
-    return table<Switch>(Object.fromEntries(given.map(([id, on]) => [id, { on }])));
-  }
-  return options.cwd ? projectSwitches(options.cwd) : table<Switch>({});
+/** What a project switches off, without what it switches on: all it has a say in before the user agreed to it. */
+function withoutOn(switches: Record<string, Switch>): Record<string, Switch> {
+  return table<Switch>(Object.fromEntries(Object.entries(switches).filter(([, decided]) => !decided.on)));
 }
 
 /** An installed plugin, with for whom it is installed and whether a session uses it. */
@@ -243,6 +241,6 @@ export async function loadSessionPlugins(session: SessionPlugins = {}): Promise<
       problems.push(`Plugin archive ${url} is not loaded: ${(err as Error).message}`);
     }
   }
-  const loaded = loadPlugins([...(session.dirs ?? []), ...fetched], { cwd: session.cwd, enabledPlugins: session.enabledPlugins });
+  const loaded = loadPlugins([...(session.dirs ?? []), ...fetched], { cwd: session.cwd, scopes: session.scopes, agreed: session.agreed });
   return { ...loaded, problems: [...loaded.problems, ...problems] };
 }

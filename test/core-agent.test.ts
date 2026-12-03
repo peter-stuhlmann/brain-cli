@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { tool, type ToolSet } from 'ai';
@@ -530,6 +531,21 @@ describe('more about the tools of the agent', () => {
     expect(told[2]).toContain('The user denied this action');
   });
 
+  it("asks before watching a reading Git command where the repository's config names a program for it", async () => {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: workDir, windowsHide: true });
+    git('init', '-q');
+    const { agent } = makeAgent({}, { yes: false });
+    model.script = [{ tools: [{ name: 'monitor', args: { command: 'git status', description: 'status' } }] }, { text: 'ok' }];
+    await agent.send('watch', never());
+    // A reading command runs without a question where the repository names nothing.
+    expect(model.toolResults()[0]).toMatch(/^Watching "status"/);
+    agent.stopAllBackground();
+    git('config', 'core.fsmonitor', 'node monitor.js');
+    model.script = [{ tools: [{ name: 'monitor', args: { command: 'git status', description: 'status' } }] }, { text: 'ok' }];
+    await agent.send('watch again', never());
+    expect(model.toolResults().at(-1)).toContain('The user denied this action');
+  });
+
   it('watches a command outside a sandbox', async () => {
     const { agent } = makeAgent();
     model.script = [{ tools: [{ name: 'monitor', args: { command: 'exit 0', description: 'nothing' } }] }, { text: 'ok' }];
@@ -944,6 +960,23 @@ describe('skills of the session', () => {
     model.script = [{ text: 'noted' }];
     expect(await agent.sendReports(never())).toBe('ok');
     expect(await agent.sendReports(never())).toBeUndefined();
+  });
+
+  it('allows what a skill in a sub-agent allows to that sub-agent, and to nothing else', async () => {
+    const forked = skill('fork', 'description: Fork\ncontext: fork\nallowed-tools: Bash(mkdir)');
+    const behind = skill('behind', 'description: Behind\ncontext: fork\nbackground: true\nallowed-tools: Bash(mkdir)');
+    const { agent } = makeAgent({ skills: [forked, behind] }, { yes: false });
+    model.script = [{ tools: [{ name: 'shell', args: { command: 'mkdir by-fork' } }] }, { text: 'made' }];
+    expect(await agent.useSkill(forked, '', never())).toEqual({ done: true });
+    expect(existsSync(join(workDir, 'by-fork'))).toBe(true);
+    model.script = [{ tools: [{ name: 'shell', args: { command: 'mkdir by-behind' } }] }, { text: 'made' }];
+    await agent.useSkill(behind, '', never());
+    await agent.backgroundSettled();
+    expect(existsSync(join(workDir, 'by-behind'))).toBe(true);
+    // The conversation itself was granted nothing.
+    model.script = [{ tools: [{ name: 'shell', args: { command: 'mkdir by-main' } }] }, { text: 'tried' }];
+    await agent.send('go', never());
+    expect(existsSync(join(workDir, 'by-main'))).toBe(false);
   });
 
   it('says when a skill cannot be prepared', async () => {

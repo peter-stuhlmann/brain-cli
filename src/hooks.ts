@@ -421,7 +421,8 @@ async function runJudge(hook: Hook, kind: 'prompt' | 'agent', event: HookEvent, 
     if (verdict.ok) return {};
     return CAN_BLOCK.has(event) ? { blocked: verdict.reason ?? 'the check did not pass' } : { notice: verdict.reason };
   } catch (err) {
-    return { warning: `Hook "${describeHook(hook)}" failed: ${errorText(err)}` };
+    // A check that could not be made blocks where it is meant to, as a command or web hook does.
+    return failed(hook, event, err);
   }
 }
 

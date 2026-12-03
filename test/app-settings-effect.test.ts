@@ -216,6 +216,12 @@ describe('speech input', () => {
     await s.tty.waitFor('● Recording…');
     await s.tty.press('escape');
     await s.tty.waitFor('The recording was thrown away.');
+    // Ctrl+C does that too, and does nothing else then. The note of the new recording takes the place of the last one.
+    await s.tty.press('space');
+    await s.tty.waitFor('● Recording…');
+    await s.tty.press('ctrl+c');
+    await s.tty.waitFor('The recording was thrown away.');
+    expect(await s.tty.screen()).not.toContain('Ctrl+C again');
     expect(ws.model.requests).toHaveLength(2);
     await s.leave();
   });

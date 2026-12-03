@@ -163,8 +163,9 @@ function reloadSkills({ agent, cwd, plugins, claude }: SessionSetup): string {
 
 /** What `/reload-plugins` does: read the plugins again, and their skills. */
 function reloadPlugins(session: SessionSetup): string {
-  const { plugins, values, cwd } = session;
-  const loaded = loadPlugins(values['plugin-dir'] ?? [], { cwd });
+  const { plugins, values, pluginLoading } = session;
+  // As at the start: in the folder the user agreed to (or not), with the settings files that count.
+  const loaded = loadPlugins(values['plugin-dir'] ?? [], pluginLoading);
   plugins.splice(0, plugins.length, ...loaded.plugins);
   const skillsText = reloadSkills(session);
   return `${plugins.length} plugins: ${plugins.map((plugin) => plugin.name).join(', ') || 'none'}. ${skillsText} Their MCP servers and hooks take effect in the next session.${loaded.problems.length ? ` Problems: ${loaded.problems.join(' ')}` : ''}`;

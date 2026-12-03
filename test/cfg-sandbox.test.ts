@@ -1,8 +1,8 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { bwrapArgs, detectSandbox, onPath, planSandbox, sandboxWrapper, seatbeltProfile, secretVariables, writableDirs, type SandboxProbe } from '../src/sandbox.js';
+import { bwrapArgs, detectSandbox, onPath, planSandbox, releaseAllPlaces, sandboxWrapper, seatbeltProfile, secretVariables, writableDirs, type SandboxProbe } from '../src/sandbox.js';
 import { useScratch } from './support/cfg-files.js';
 
 const scratch = useScratch('brain-cfg-sandbox-');
@@ -122,7 +122,9 @@ describe('seatbeltProfile', () => {
     const git = lines.indexOf(`(deny file-write* (subpath ${quoted(real(join(project, '.git')))}))`);
     expect(git).toBeGreaterThan(lines.findIndex((line) => line.startsWith('(allow file-write*')));
     expect(lines).toContain(`(deny file-write* (subpath ${quoted(real(join(project, '.brain')))}))`);
-    expect(lines.join('\n')).not.toContain('.claude');
+    // Those not there yet cannot be made either: a command could bring settings or hooks that act later outside.
+    for (const name of ['.claude', '.vscode', '.idea', '.husky']) expect(lines).toContain(`(deny file-write* (subpath ${quoted(join(real(project), name))}))`);
+    expect(existsSync(join(project, '.claude'))).toBe(false);
   });
 });
 
@@ -154,6 +156,8 @@ describe('bwrapArgs', () => {
     expect(text).toContain(`--ro-bind /dev/null ${agent}`);
     expect(text).not.toContain(runtime);
     expect(bwrapArgs(project, {}, scratch.folder('nobody-linux'), {}).join(' ')).not.toContain(agent);
+    // A protected folder that is not there has nothing to lay a layer over.
+    expect(text).not.toContain('.claude');
   });
 });
 
@@ -167,6 +171,62 @@ describe('sandboxWrapper', () => {
     const seatbelt = sandboxWrapper('seatbelt', project, { network: true }, {})('/bin/zsh', ['-c', 'ls']);
     expect(seatbelt).toEqual({ file: '/usr/bin/sandbox-exec', args: ['-p', seatbeltProfile(project, { network: true }), '/bin/zsh', '-c', 'ls'] });
     expect(sandboxWrapper('bwrap', project)('/bin/sh', []).args).toEqual([...bwrapArgs(project), '/bin/sh']);
+  });
+
+  it('makes the missing protected folders of the project empty before bubblewrap lays them read-only, and takes them away after', () => {
+    const project = scratch.folder('placeholders');
+    scratch.write('placeholders/.vscode', 'a file of that name');
+    const wrapped = sandboxWrapper('bwrap', project, {}, {})('/bin/sh', []);
+    const text = wrapped.args.join(' ');
+    for (const name of ['.git', '.brain', '.claude', '.idea', '.husky']) {
+      expect(readdirSync(join(project, name)), name).toEqual([]);
+      expect(text).toContain(`--ro-bind ${real(join(project, name))} ${real(join(project, name))}`);
+    }
+    expect(readFileSync(join(project, '.vscode'), 'utf8')).toBe('a file of that name');
+    expect(text).toContain(`--ro-bind ${real(join(project, '.vscode'))}`);
+    // Once the command ended the project is as it was: no empty .git or .idea are left in it.
+    wrapped.release!();
+    expect(readdirSync(project)).toEqual(['.vscode']);
+    // Released twice, nothing breaks.
+    wrapped.release!();
+    // On macOS nothing is made: the profile forbids making them.
+    expect(sandboxWrapper('seatbelt', scratch.folder('mac'), {}, {})('/bin/zsh', []).release).toBeUndefined();
+    expect(readdirSync(scratch.at('mac'))).toEqual([]);
+  });
+
+  it('keeps a protected folder while another command still runs with it, and what is the project\'s own', () => {
+    const project = scratch.folder('two-commands');
+    scratch.folder('two-commands', '.idea'); // the project's own, empty
+    const wrap = sandboxWrapper('bwrap', project, {}, {});
+    // Several commands started at once, as a model in a hurry may do: one in the background, one after the other.
+    const first = wrap('/bin/sh', []);
+    const second = wrap('/bin/sh', []);
+    const third = wrap('/bin/sh', []);
+    second.release!();
+    expect(existsSync(join(project, '.git'))).toBe(true);
+    first.release!();
+    expect(existsSync(join(project, '.git'))).toBe(true);
+    third.release!();
+    expect(readdirSync(project)).toEqual(['.idea']);
+  });
+
+  it('leaves a placeholder that was filled from outside the sandbox, and takes away all of them as brain ends', () => {
+    const project = scratch.folder('filled');
+    const wrapped = sandboxWrapper('bwrap', project, {}, {})('/bin/sh', []);
+    // Outside the sandbox, say by `git init` of the user, the folder got a content meanwhile.
+    scratch.write('filled/.git/HEAD', 'ref: refs/heads/main\n');
+    wrapped.release!();
+    expect(readdirSync(project)).toEqual(['.git']);
+
+    // brain ends while a command in the background still runs: what it made goes all the same.
+    const other = scratch.folder('ending');
+    sandboxWrapper('bwrap', other, {}, {})('/bin/sh', []);
+    const exitListeners = process.listenerCount('exit');
+    sandboxWrapper('bwrap', other, {}, {})('/bin/sh', []);
+    // Many commands do not pile up listeners on the end of the process.
+    expect(process.listenerCount('exit')).toBe(exitListeners);
+    releaseAllPlaces();
+    expect(readdirSync(other)).toEqual([]);
   });
 
   it('keeps environment variables with secrets from the commands', () => {

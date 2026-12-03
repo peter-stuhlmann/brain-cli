@@ -1,4 +1,5 @@
-import { ChildProcess, spawn } from 'node:child_process';
+import { ChildProcess, execFile, spawn } from 'node:child_process';
+import { setTimeout as pause } from 'node:timers/promises';
 
 /**
  * The programs that MCP servers run as, and the time limits for waiting on servers:
@@ -35,15 +36,70 @@ export function isRunning(program: ChildProcess): boolean {
   return program.pid !== undefined && program.exitCode === null && program.signalCode === null;
 }
 
+/** The processes of the computer as `ps` lists them, one "pid parent" a line. Without `ps` the list is empty. */
+export function processTable(): Promise<string> {
+  // Where ps is missing or fails, what it printed (nothing, or part of the list) is all there is.
+  return new Promise((done) => execFile('ps', ['-A', '-o', 'pid=,ppid='], { windowsHide: true }, (_error, stdout) => done(String(stdout))));
+}
+
+/** The processes that process `pid` started, and those that they started, read from a process table. */
+export function descendantsIn(table: string, pid: number): number[] {
+  const children = new Map<number, number[]>();
+  for (const line of table.split('\n')) {
+    const [child = 0, parent = 0] = line.trim().split(/\s+/).map(Number);
+    if (child > 0 && parent > 0) children.set(parent, [...(children.get(parent) ?? []), child]);
+  }
+  const tree = [pid];
+  // The tree grows while it is walked, so that the children of children are reached, too.
+  for (const parent of tree) tree.push(...(children.get(parent) ?? []));
+  return tree.slice(1);
+}
+
+/** Whether a process is there: signal 0 is only checked, not sent. */
+function isAlive(pid: number): boolean {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+}
+
+/** Sends a signal to a process that may have ended already. */
+function signal(pid: number, name: NodeJS.Signals): void {
+  try {
+    process.kill(pid, name);
+  } catch {
+    // gone already
+  }
+}
+
 /**
- * Ends a program and waits until it has, at most `waitMs` milliseconds. On Windows the whole process
- * tree is ended: a server started through a wrapper such as npx would otherwise leave its real
- * process behind. Elsewhere the program is sent SIGTERM.
+ * Ends a program and what it started, and waits until it has ended. On Windows the whole process
+ * tree is ended at once: a server started through a wrapper such as npx would otherwise leave its
+ * real process behind. Elsewhere the program and what it started (as `table` lists it, read
+ * before anything ends: a process whose parent has ended belongs to nobody) are sent SIGTERM.
+ * What has not ended after `waitMs` milliseconds gets SIGKILL, which no program can ignore; for
+ * the program brain then waits up to `waitMs` milliseconds once more.
  */
-export async function endProgram(program: ChildProcess, platform: NodeJS.Platform = process.platform, waitMs = EXIT_WAIT_MS): Promise<void> {
-  if (!isRunning(program)) return;
+export async function endProgram(program: ChildProcess, platform: NodeJS.Platform = process.platform, waitMs = EXIT_WAIT_MS, table = processTable): Promise<void> {
+  const { pid } = program;
+  if (pid === undefined || !isRunning(program)) return;
   const exited = new Promise<void>((resolve) => program.once('exit', () => resolve()));
-  if (platform === 'win32') spawn('taskkill', ['/pid', String(program.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', ignore);
-  else program.kill();
-  await withTimeout(exited, waitMs, 'The program did not end.').catch(ignore);
+  const ended = () => withTimeout(exited, waitMs, 'The program did not end.').then(() => true, () => false);
+  if (platform === 'win32') {
+    spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', ignore);
+    await ended();
+    return;
+  }
+  const started = descendantsIn(await table(), pid);
+  const deadline = Date.now() + waitMs;
+  program.kill('SIGTERM');
+  for (const child of started) signal(child, 'SIGTERM');
+  const done = await ended();
+  // What the program started has as long as the program had.
+  while (started.some(isAlive) && Date.now() < deadline) await pause(25);
+  for (const child of started) signal(child, 'SIGKILL');
+  if (done) return;
+  program.kill('SIGKILL');
+  await ended();
 }

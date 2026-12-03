@@ -113,6 +113,20 @@ describe('InputStream', () => {
     await new Promise((resolve) => setImmediate(resolve));
     expect(ends).toBe(1);
   });
+
+  it('tells when the program closed the stream, also to those who ask once it has, and not for a broken line', async () => {
+    const input = new PassThrough();
+    const stream = new InputStream(input, { answer: () => undefined, ended: () => undefined });
+    const closed: string[] = [];
+    stream.whenClosed(() => closed.push('early'));
+    await lines(input, '{ broken');
+    expect(closed).toEqual([]);
+    input.end();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(closed).toEqual(['early']);
+    stream.whenClosed(() => closed.push('late'));
+    expect(closed).toEqual(['early', 'late']);
+  });
 });
 
 describe('a terminal with a remote end', () => {

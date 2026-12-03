@@ -27,12 +27,15 @@ export type SlashHost = Pick<Agent, 'findSkill' | 'hook' | 'useSkill'>;
 /**
  * Returns undefined when the line names neither a skill nor a prompt. Throws a
  * `SlashCommandError` when it names one that cannot be used the way it was called.
+ * `untyped`: the user did not type the line (a scheduled prompt the model made, the first prompt
+ * of an agent file), so only a skill the model may start itself is used.
  */
-export async function expandSlash(line: string, { agent, hub }: { agent: SlashHost; hub?: Pick<McpHub, 'prompts' | 'runPrompt'> }, signal: AbortSignal): Promise<Expanded | undefined> {
+export async function expandSlash(line: string, { agent, hub }: { agent: SlashHost; hub?: Pick<McpHub, 'prompts' | 'runPrompt'> }, signal: AbortSignal, untyped = false): Promise<Expanded | undefined> {
   const called = slashName(line);
   if (!called) return undefined;
   const skill = agent.findSkill(called.name);
   if (!skill && !called.name.startsWith('mcp__')) return undefined;
+  if (skill && untyped && !skill.modelInvocable) throw new SlashCommandError(`/${called.name} was not run: it does not come from you, and only you can start this skill.`);
 
   // Hooks may stop the command, or add to what it becomes.
   const asked = await agent.hook('UserPromptExpansion', { command_name: called.name, command_args: called.rest, prompt: line, expansion_type: skill ? 'skill' : 'mcp_prompt' }, signal);

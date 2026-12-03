@@ -16,9 +16,19 @@ export type Json = Record<string, unknown>;
 export const MANIFEST_DIRS = ['.claude-plugin', '.brain-plugin'];
 /** What the name of a plugin or a marketplace may be. Folders are named by it. */
 export const NAME = /^[a-z0-9][a-z0-9._-]*$/i;
+/** Whether an id a settings file names can be the id of a plugin at all: "name" or "name@marketplace". */
+export function isPluginId(id: string): boolean {
+  const parts = id.split('@');
+  return parts.length <= 2 && parts.every((part) => NAME.test(part));
+}
 export const MB = 1024 * 1024;
 
 export const pluginsDir = () => join(configDir(), 'plugins');
+/**
+ * The folder a plugin keeps its data in, by what it is installed as ("name@marketplace"): plugins
+ * of the same name from two marketplaces must not read and remove each other's data.
+ */
+export const pluginDataDir = (id: string) => join(pluginsDir(), 'data', id);
 /** What is installed, for whom, and the answers to the questions of the plugins that are no secret. */
 export const installedFile = () => join(pluginsDir(), 'installed.json');
 export const marketplacesFile = () => join(pluginsDir(), 'marketplaces.json');

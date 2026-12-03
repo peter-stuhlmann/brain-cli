@@ -1,7 +1,6 @@
-import type readline from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
-import { ChatKeys, splitDraft, type UiAction } from './chat-keys.js';
+import { ChatKeys, draftOf, splitDraft, type UiAction } from './chat-keys.js';
 import {
   ALTERNATE_SCREEN_OFF,
   ALTERNATE_SCREEN_ON,
@@ -73,13 +72,15 @@ interface Pending {
   cleanup?: (answer: string | null) => void;
   /** The line editor that asks. */
   editor: LineEditor;
+  /** For the chat prompt: opens it again with `draft` in it, after a plain question had taken its place. */
+  reopen?: (draft: string) => void;
 }
 
 /** A text from the editor with more lines than this is kept like pasted text, behind a placeholder. */
 const MAX_DRAFT_LINES = 50;
 /** Keys typed this recently mean the user is typing a message, which a menu that appears must not take as its answer. */
 const TYPING_MS = 3000;
-/** How long Enter and Space wait in such a menu. */
+/** Enter and Space this soon after such a key are part of the message too; a menu takes them only after a pause this long. */
 const TYPING_GRACE_MS = 800;
 /** At most this many lines logged before a question go with it to the remote end. */
 const REMOTE_CONTEXT_LINES = 60;
@@ -100,8 +101,11 @@ export class Terminal extends TerminalScreen {
   remote?: RemoteQuestions;
   /** What was logged since the last question to the remote end, without colours: it goes with the question. */
   private told: string[] = [];
-  /** Called when the user presses Ctrl+C. */
-  onInterrupt?: () => void;
+  /**
+   * Called when the user presses Ctrl+C. `at` is "question" when the key cancelled a question (a
+   * menu or a plain question): it then has nothing to do with what is typed at the input line.
+   */
+  onInterrupt?: (at?: 'question') => void;
   /** Called when the user presses Esc at the input line, or while the input is locked. */
   onEscape?: () => void;
   /**
@@ -133,7 +137,14 @@ export class Terminal extends TerminalScreen {
   private matcher = new KeyMatcher(resolveBindings().bindings);
   private decoder = new StringDecoder('utf8');
   private pending?: Pending;
-  private lastKeyAt = 0;
+  /** When a key last went into the message at the input line: Enter and Space soon after it belong to the message too. */
+  private lastTypedAt = 0;
+  /** Until when the user counts as typing a message: a menu that appears meanwhile must not take the keys that follow for its answer. */
+  private typingUntil = 0;
+  /** The keys of the menu that is open; they reach it as they come, not through the line editor. */
+  private menuKey?: (sequence: string, stroke: KeyStroke | undefined) => void;
+  /** Draws the open menu again from nothing, after the terminal changed its size. */
+  private menuRedraw?: () => void;
   /** The scroll view while it is open. */
   private pager?: { key(sequence: string, stroke: KeyStroke | undefined): void; close(): void };
   /** The input area of the chat prompt while it is open: what the keys work on. */
@@ -215,16 +226,35 @@ export class Terminal extends TerminalScreen {
 
     const rl = createLineEditor(keys, this.screen, historyFile);
     this.rl = rl;
-    rl.on('SIGINT', () => this.onInterrupt?.());
+    // After the line editor's own listener, which draws its line again on a new size and clears all below it.
+    this.screen.on('resize', this.resized);
+    // Ctrl+C at a plain question, or between two prompts: the line editor has the key then (at the chat prompt the keys of the chat do).
+    rl.on('SIGINT', () => {
+      const pending = this.pending;
+      if (!pending) return this.onInterrupt?.();
+      this.dismiss(pending);
+      this.onInterrupt?.('question');
+    });
     rl.on('close', () => {
       this.rl = undefined;
       this.pager?.close();
       stdin.off('data', this.onStdin);
       stdin.pause();
+      this.screen.off('resize', this.resized);
       this.restoreTerminal();
       this.settle(null);
     });
   }
+
+  /**
+   * The terminal changed its size. A terminal that reflows its rows has moved what brain drew, so
+   * that the codes that erase the input area or a menu would miss it: the screen is drawn again from nothing.
+   */
+  private resized = (): void => {
+    if (this.pager) return; // the view draws itself
+    if (this.menuRedraw) this.menuRedraw();
+    else if (this.shownDock) this.repaint(true);
+  };
 
   /**
    * Reads keybindings.json in the configuration folder again. Returns what was wrong with it;
@@ -253,17 +283,20 @@ export class Terminal extends TerminalScreen {
   /** Takes keyboard input from the paste filter: text that was pasted, or keys. */
   private forward(text: string, pasted: boolean): void {
     if (!text) return;
-    this.lastKeyAt = Date.now();
     if (pasted) this.paste(text);
     else this.splitter.feed(text);
   }
 
-  /** Pasted text goes into the input as it is, whatever keys it looks like. */
+  /**
+   * Pasted text goes into the input as it is, whatever keys it looks like. A menu is answered by
+   * keys, never by pasted text: its letters would pick entries, an approval among them.
+   */
   private paste(text: string): void {
-    if (this.pager) return;
-    // A menu and a plain question read through the line editor.
-    if (this.menu || (this.pending && !this.field)) return void this.keys?.write(text);
+    if (this.menu) return;
+    // A plain question reads through the line editor. What is pasted is one line there: a longer paste is a placeholder.
+    if (this.pending && !this.field) return void this.keys?.write(text);
     if (this.inputLocked && !this.pending) return;
+    this.typed();
     const search = this.field?.search;
     if (search) this.edit(() => search.type(text));
     else this.typeInto(text);
@@ -277,16 +310,35 @@ export class Terminal extends TerminalScreen {
     if (sequence === SUSPEND_KEY && this.io.platform !== 'win32') return this.suspendProcess();
     const stroke = decodeKey(sequence);
     if (this.pager) return this.pager.key(sequence, stroke);
-    // A menu and a plain question read their keys through the line editor.
-    if (this.menu || (this.pending && !this.field)) return this.toLineEditor(sequence);
+    if (this.menuKey) return this.menuKey(sequence, stroke);
+    const pending = this.pending;
+    if (pending && !this.field) {
+      // A plain question reads its keys through the line editor; Esc leaves it without an answer.
+      if (sequence === '\x1b') return this.dismiss(pending);
+      return this.toLineEditor(sequence);
+    }
     if (this.inputLocked && !this.pending) {
       // No input line is shown. Typing would be drawn into the answer, so only the keys that stop it are handled.
-      if (stroke && this.matcher.actionsOf(keyName(stroke)).includes('app:interrupt')) this.onInterrupt?.();
+      if (this.interrupts(stroke)) this.onInterrupt?.();
       else if (sequence === '\x1b') this.onEscape?.();
       return;
     }
-    if (this.field) this.chatKeys.press(this.field, sequence, stroke);
-    else this.toLineEditor(sequence);
+    if (!this.field) return this.toLineEditor(sequence);
+    // Text and the keys that edit it are typing a message; with Ctrl+C or Esc the user turns away from it.
+    if (isText(sequence) || stroke?.key === 'enter' || stroke?.key === 'backspace') this.typed();
+    else if (sequence === '\x1b' || this.interrupts(stroke)) this.typingUntil = 0;
+    this.chatKeys.press(this.field, sequence, stroke);
+  }
+
+  /** True for the key that stops what runs (Ctrl+C, unless keybindings.json says otherwise). */
+  private interrupts(stroke: KeyStroke | undefined): boolean {
+    return stroke !== undefined && this.matcher.actionsOf(keyName(stroke)).includes('app:interrupt');
+  }
+
+  /** A key went into the message at the input line, or was meant for it. */
+  private typed(): void {
+    this.lastTypedAt = Date.now();
+    this.typingUntil = this.lastTypedAt + TYPING_MS;
   }
 
   /**
@@ -547,7 +599,12 @@ export class Terminal extends TerminalScreen {
   // ---------------------------------------------------------------------------------------------
   // Asking.
 
-  /** Asks a plain question. Resolves with null on Ctrl+D, a cancelled prompt or when nobody can answer. */
+  /**
+   * Asks a plain question. Resolves with null on Esc or Ctrl+C, when the input ends (Ctrl+D on an
+   * empty line), on a cancelled prompt or when nobody can answer. The chat prompt, open while the
+   * model works, makes room for it and comes back with its draft once the question is answered:
+   * the line editor reads one line at a time.
+   */
   question(prompt: string): Promise<string | null> {
     if (this.remote) return this.remote.question(prompt.trim(), this.takeTold());
     this.pager?.close(); // an answer is wanted: the view makes room
@@ -555,11 +612,36 @@ export class Terminal extends TerminalScreen {
     this.endLine();
     const rl = this.rl;
     if (!rl) return Promise.resolve(null);
+    const giveBack = this.parkPrompt();
     const abort = new AbortController();
     return new Promise((resolve) => {
-      this.pending = { resolve, abort, editor: rl };
+      const answered = (answer: string | null) => {
+        giveBack?.();
+        // A paste of several lines stands in the line as a placeholder; the answer holds what was pasted.
+        resolve(answer === null ? null : this.pastes.expand(answer));
+      };
+      this.pending = { resolve: answered, abort, editor: rl };
       rl.question(prompt, { signal: abort.signal }, (answer) => this.settle(answer));
     });
+  }
+
+  /**
+   * Takes the chat prompt off the screen without answering it, for a plain question. Returns what
+   * opens it again with its draft; undefined when no chat prompt is open.
+   */
+  private parkPrompt(): (() => void) | undefined {
+    const chat = this.pending;
+    const field = this.field;
+    const reopen = chat?.reopen;
+    if (!chat || !reopen || !field) return undefined;
+    // The line editor ends the line it holds, so that line has to be the one on the screen.
+    this.chatKeys.endSearch(field, false);
+    const typed = chat.editor.line;
+    const draft = draftOf(field);
+    this.pending = undefined;
+    chat.abort.abort(); // the line editor ends the input line, like after Enter
+    chat.cleanup?.(typed);
+    return () => reopen(draft);
   }
 
   /** What the input area needs to know of the terminal. */
@@ -590,12 +672,16 @@ export class Terminal extends TerminalScreen {
    * A line that ends with a backslash is passed on as it is; the caller asks for the next line.
    */
   prompt(options: PromptOptions): Promise<string | null> {
+    return new Promise((resolve) => this.openPrompt(options, resolve));
+  }
+
+  /** Opens the chat prompt; `draft`, when given, is what it holds already (it was open before a plain question). */
+  private openPrompt(options: PromptOptions, resolve: (value: string | null) => void, draft?: string): void {
     const rl = this.rl;
-    if (!rl || !this.keys) return Promise.resolve(null);
+    if (!rl || !this.keys) return resolve(null);
     const out = this.screen;
     const area = new InputArea(options, rl, this.inputAreaHost());
     const cleanup = (entered: string | null) => {
-      out.off('resize', area.touched);
       this.dock = undefined;
       this.field = undefined;
       out.write(area.close(entered));
@@ -610,27 +696,28 @@ export class Terminal extends TerminalScreen {
     // row of its own, then replace what it drew by the whole area.
     if (this.outCol > 0) out.write('\r\n');
     const abort = new AbortController();
-    return new Promise((resolve) => {
-      this.pending = { resolve, abort, cleanup, editor: rl };
-      rl.question(area.promptText(), { signal: abort.signal }, (answer) => {
-        const message = [...area.lines, answer].join('\n');
-        this.chatKeys.sent(message);
-        this.settle(message, answer);
-      });
-      this.dock = area;
-      this.field = area;
-      // A draft that was put aside comes back once a message went out.
-      const stashed = !options.continuation && rl.line === '' ? this.chatKeys.takeStash() : undefined;
-      if (stashed !== undefined) {
-        const { earlier, last } = splitDraft(stashed);
-        rl.line = last;
-        rl.cursor = last.length;
-        area.lines = earlier;
-      }
-      this.vimInput.restart(rl);
-      out.write(`${ERASE_DOWN}${this.toUnfinishedLine()}${area.show()}`);
-      out.on('resize', area.touched);
+    this.pending = { resolve, abort, cleanup, editor: rl, reopen: (kept) => this.openPrompt(options, resolve, kept) };
+    rl.question(area.promptText(), { signal: abort.signal }, (answer) => {
+      const message = [...area.lines, answer].join('\n');
+      this.chatKeys.sent(message);
+      // The next message may follow at once, so a menu that appears takes no letters for a moment.
+      // Enter or Space now would start no message, though: they are answers.
+      this.lastTypedAt = 0;
+      this.typingUntil = Math.min(this.typingUntil, Date.now() + TYPING_GRACE_MS);
+      this.settle(message, answer);
     });
+    this.dock = area;
+    this.field = area;
+    // A draft that was put aside comes back once a message went out.
+    const restored = draft ?? (!options.continuation && rl.line === '' ? this.chatKeys.takeStash() : undefined);
+    if (restored !== undefined) {
+      const { earlier, last } = splitDraft(restored);
+      rl.line = last;
+      rl.cursor = last.length;
+      area.lines = earlier;
+    }
+    this.vimInput.restart(rl);
+    out.write(`${ERASE_DOWN}${this.toUnfinishedLine()}${area.show()}`);
   }
 
   /**
@@ -643,9 +730,8 @@ export class Terminal extends TerminalScreen {
     this.stopSpinner();
     this.endLine();
     const rl = this.rl;
-    const input = this.keys;
-    if (!rl || !input || !choices.length) return Promise.resolve(null);
-    return this.openMenu(rl, input, title, singleChoiceMenu(choices, initial), indent);
+    if (!rl || !this.keys || !choices.length) return Promise.resolve(null);
+    return this.openMenu(rl, title, singleChoiceMenu(choices, initial), indent);
   }
 
   /**
@@ -659,28 +745,18 @@ export class Terminal extends TerminalScreen {
     this.stopSpinner();
     this.endLine();
     const rl = this.rl;
-    const input = this.keys;
-    if (!rl || !input) return Promise.resolve(null);
+    if (!rl || !this.keys) return Promise.resolve(null);
     if (!choices.length) return Promise.resolve([]);
-    return this.openMenu(rl, input, title, multipleChoiceMenu(choices), indent);
+    return this.openMenu(rl, title, multipleChoiceMenu(choices), indent);
   }
 
   /**
-   * What every menu has in common: the keys go to the menu and not to the line editor, the input
-   * area and other output wait, and at the end one line with the answer replaces the menu.
+   * What every menu has in common: the keys go to the menu as they come, not through the line
+   * editor, the input area and other output wait, and at the end one line with the answer replaces the menu.
    */
-  private openMenu<R>(rl: LineEditor, input: PassThrough, title: string, menu: Menu<R>, indent: string): Promise<R | null> {
+  private openMenu<R>(rl: LineEditor, title: string, menu: Menu<R>, indent: string): Promise<R | null> {
     const out = this.screen;
-    // The user may be typing a message when the menu appears. Keys meant for that message must
-    // not answer the question: the letter shortcuts are off then, and Enter and Space need a moment.
-    const typing = rl.line.length > 0 && Date.now() - this.lastKeyAt < TYPING_MS;
-    const answerFrom = typing ? Date.now() + TYPING_GRACE_MS : 0;
-
     return new Promise((resolve) => {
-      // The line editor would echo the keys and edit its own input line: detach it while the menu is open.
-      // `listeners` is typed as returning plain Functions; what was added with `on` are listeners.
-      const detached = input.listeners('keypress') as Array<(...args: unknown[]) => void>;
-      for (const listener of detached) input.off('keypress', listener);
       this.enterMenu();
       let drawn = 0;
 
@@ -689,11 +765,18 @@ export class Terminal extends TerminalScreen {
         out.write((first ? '' : `\x1b[${drawn}A`) + lines.map((row) => `\x1b[2K${indent}${row}\n`).join(''));
         drawn = lines.length;
       };
+      const drawTitle = () => {
+        const room = columnsOf(out) - indent.length - 1;
+        const shownTitle = truncate(title, room);
+        const hint = width(shownTitle) + menu.keysHint.length <= room ? pc.dim(menu.keysHint) : '';
+        out.write(`${indent}${pc.bold(shownTitle)}${hint}\n${CURSOR_HIDE}`);
+        draw(true);
+      };
 
       const finish = (answer?: { result: R; summary: string }) => {
-        input.off('keypress', onKey);
+        this.menuKey = undefined;
+        this.menuRedraw = undefined;
         rl.off('close', onClose);
-        for (const listener of detached) input.on('keypress', listener);
         // Replace the menu with a one-line summary and show the cursor again.
         out.write(`\x1b[${drawn + 1}A\x1b[J${CURSOR_SHOW}`);
         if (answer) {
@@ -705,28 +788,43 @@ export class Terminal extends TerminalScreen {
         this.leaveMenu();
         resolve(answer ? answer.result : null);
       };
-
       const onClose = () => finish();
-      const onKey = (text: string | undefined, key: readline.Key | undefined) => {
-        const name = key?.name;
-        if (key?.ctrl && name === 'c') {
-          finish();
-          this.onInterrupt?.();
+
+      // The user may be typing a message when the menu appears. Keys meant for that message must not
+      // answer the question: while they come, the letter shortcuts are off, and Enter and Space count
+      // only after a pause. A letter that is not taken is part of the message, so the typing goes on.
+      // A key the menu takes shows that the user turned to it: from then on its keys are answers.
+      // Right after a message was sent nothing is typed yet: the letters wait out that moment and no
+      // longer, so a menu the message opened (/export, say) takes them soon.
+      const press = (text: string | undefined, stroke: KeyStroke | undefined) => {
+        const now = Date.now();
+        const typing = now < this.typingUntil;
+        if (typing && now - this.lastTypedAt < TYPING_GRACE_MS && (stroke?.key === 'enter' || stroke?.key === 'space')) {
+          this.lastTypedAt = now;
           return;
         }
-        if (name === 'escape' || (key?.ctrl && name === 'd')) return finish();
-        if ((name === 'return' || name === 'enter' || name === 'space') && Date.now() < answerFrom) return;
-        const step = menu.press(text, key, typing);
+        const step = menu.press(text, stroke, typing);
+        if (step) this.typingUntil = 0;
         if (step === 'redraw') draw();
         else if (step) finish(step);
+        else if (typing && text && this.lastTypedAt) this.typed();
+      };
+      this.menuKey = (sequence, stroke) => {
+        if (stroke?.ctrl && stroke.key === 'c') {
+          finish();
+          return this.onInterrupt?.('question');
+        }
+        if (sequence === '\x1b' || (stroke?.ctrl && stroke.key === 'd')) return finish();
+        // Characters typed fast arrive together: each is a key of its own here.
+        if (isText(sequence)) for (const char of sequence) press(char, decodeKey(char));
+        else press(undefined, stroke);
+      };
+      this.menuRedraw = () => {
+        this.repaint(true);
+        drawTitle();
       };
 
-      const room = columnsOf(out) - indent.length - 1;
-      const shownTitle = truncate(title, room);
-      const hint = width(shownTitle) + menu.keysHint.length <= room ? pc.dim(menu.keysHint) : '';
-      out.write(`${indent}${pc.bold(shownTitle)}${hint}\n${CURSOR_HIDE}`);
-      draw(true);
-      input.on('keypress', onKey);
+      drawTitle();
       rl.once('close', onClose);
     });
   }
@@ -751,15 +849,26 @@ export class Terminal extends TerminalScreen {
     });
   }
 
-  /** Cancels a pending question (it resolves with null). Returns false if none was pending. */
+  /**
+   * Cancels a pending question (it resolves with null), and the chat prompt that a plain question
+   * had taken the place of. Returns false if none was pending.
+   */
   cancelQuestion(): boolean {
     if (this.remote) return this.remote.cancel();
-    if (!this.pending) return false;
-    if (this.field) this.chatKeys.endSearch(this.field, false); // the line editor ends the line it holds, so that line has to be the one on the screen
-    const typed = this.pending.editor.line;
-    this.pending.abort.abort(); // readline ends the input line, like after Enter
-    this.settle(null, typed);
+    const pending = this.pending;
+    if (!pending) return false;
+    this.dismiss(pending);
+    const reopened = this.pending;
+    if (reopened) this.dismiss(reopened);
     return true;
+  }
+
+  /** Ends a question without an answer: it resolves with null. */
+  private dismiss(pending: Pending): void {
+    if (this.field) this.chatKeys.endSearch(this.field, false); // the line editor ends the line it holds, so that line has to be the one on the screen
+    const typed = pending.editor.line;
+    pending.abort.abort(); // readline ends the input line, like after Enter
+    this.settle(null, typed);
   }
 
   /** Resolves the pending question. `entered` is the text whose input line readline has just ended. */

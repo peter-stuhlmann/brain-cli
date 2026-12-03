@@ -31,7 +31,7 @@ export async function runCommand(line: string, context: ReplContext, signal: Abo
   // A skill, or a prompt of an MCP server, unless the name is one of the session's own commands.
   if (!exactCommand(typed.toLowerCase())) {
     try {
-      const expanded = await expandSlash(line, { agent, hub }, signal);
+      const expanded = await expandSlash(line, { agent, hub }, signal, onlyPrompts);
       if (expanded) return 'done' in expanded ? {} : expanded;
     } catch (err) {
       term.stopSpinner();

@@ -13,7 +13,8 @@ function fakeProcess() {
   const listeners = new Map<EndingSignal, Array<() => void>>();
   const exits: number[] = [];
   const target: SignalTarget = {
-    once: (signal, listener) => listeners.set(signal, [...(listeners.get(signal) ?? []), listener]),
+    on: (signal, listener) => listeners.set(signal, [...(listeners.get(signal) ?? []), listener]),
+    listenerCount: (signal) => listeners.get(signal)?.length ?? 0,
     exit: (code) => exits.push(code),
   };
   const send = (signal: EndingSignal) => listeners.get(signal)?.forEach((listener) => listener());
@@ -36,17 +37,31 @@ describe('exitOnSignals', () => {
     const { target, listeners } = fakeProcess();
     exitOnSignals(target);
     expect([...listeners.keys()]).toEqual([...ENDING_SIGNALS]);
-    expect([...listeners.values()].map((each) => each.length)).toEqual([1, 1]);
+    expect([...listeners.values()].map((each) => each.length)).toEqual([1, 1, 1]);
   });
 
   it.each([
     ['SIGTERM', 143],
     ['SIGHUP', 129],
+    ['SIGINT', 130],
   ] as const)('ends brain on %s with the exit code a shell gives for it, so its exit handlers run', (signal, code) => {
     const { target, exits, send } = fakeProcess();
     exitOnSignals(target);
     send(signal);
     expect(exits).toEqual([code]);
+  });
+
+  it('leaves a signal that something else listens for to it, as Node does', () => {
+    const { target, listeners, exits, send } = fakeProcess();
+    let stopped = 0;
+    // The one-shot mode stops its answer on SIGINT; the editor's Ctrl+C guard does the same while it runs.
+    listeners.set('SIGINT', [() => (stopped += 1)]);
+    exitOnSignals(target);
+    send('SIGINT');
+    expect(stopped).toBe(1);
+    expect(exits).toEqual([]);
+    send('SIGTERM');
+    expect(exits).toEqual([143]);
   });
 
   it('listens on the process itself by default', () => {
@@ -85,7 +100,7 @@ describe('exitOnSignals', () => {
     });
     expect(gone(sleeping)).toBe(false);
     brain.kill(signal);
-    expect(await ended).toBe(signal === 'SIGTERM' ? 143 : 129);
+    expect(await ended).toBe({ SIGTERM: 143, SIGHUP: 129, SIGINT: 130 }[signal]);
     await until(() => gone(sleeping), 'the background command to end', 5000);
   });
 });

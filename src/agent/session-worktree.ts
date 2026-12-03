@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import type { Approval } from '../approval.js';
 import { pc } from '../ui.js';
-import { createWorktree, randomName, removeWorktree, worktreeHasWork, type Worktree } from '../worktree.js';
+import { createWorktree, randomName, removeWorktree, worktreeHasWork, WorktreeError, type CheckoutApproval, type Worktree } from '../worktree.js';
 import { AgentError } from './errors.js';
 import type { AgentOptions } from './options.js';
 import type { SessionHooks } from './session-hooks.js';
@@ -17,13 +17,21 @@ export interface WorktreeMaker {
  * Makes a worktree. Hooks for "WorktreeCreate" take that over when there are any (for other
  * version control than Git, say): the last line a hook prints is the folder it made.
  */
-export async function createWorktreeWithHooks({ opts, hooks }: WorktreeMaker, name: string): Promise<Worktree> {
-  if (!hooks.inForce()?.WorktreeCreate?.length) return createWorktree(opts.cwd, name, opts.worktreeBase);
+export async function createWorktreeWithHooks({ opts, hooks }: WorktreeMaker, name: string, approve?: CheckoutApproval): Promise<Worktree> {
+  if (!hooks.inForce()?.WorktreeCreate?.length) return createWorktree(opts.cwd, name, opts.worktreeBase, undefined, approve);
   const made = await hooks.run('WorktreeCreate', { name });
   if (made.blocked) throw new AgentError(`a hook refused: ${made.reason}`);
   const path = made.output.trim().split(/\r?\n/).pop()?.trim();
   if (!path || !existsSync(path)) throw new AgentError(`the hook for WorktreeCreate did not print the folder it made${path ? ` (it printed "${path}", which does not exist)` : ''}`);
   return { name, path, branch: '', repo: opts.cwd, base: '', reused: false };
+}
+
+/** Asks the user before a worktree the model wants is checked out with programs of the repository's own. */
+export function checkoutApproval(approver: Approval): CheckoutApproval {
+  return async (command) => {
+    const denial = await approver.request({ kind: 'shell', subject: command, details: `  ${pc.dim("checking it out starts programs that the repository's own Git config names (filters)")}` });
+    if (denial) throw new WorktreeError(denial);
+  };
 }
 
 /** Removes a worktree; hooks for "WorktreeRemove" do it in place of Git when there are any. */

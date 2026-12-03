@@ -194,10 +194,16 @@ export class ChatSession {
 
   /** Asks brain for something; resolves with its answer ({subtype, response} or {subtype, error}), or undefined when brain does not answer. */
   request(subtype: string, fields: Record<string, unknown> = {}): Promise<Record<string, unknown> | undefined> {
+    return new Promise((resolve) => this.ask(subtype, fields, resolve));
+  }
+
+  /**
+   * As `request`, but `answered` is called the moment the answer is read, before the lines after
+   * it: for what has to match the point in the stream where brain gave it.
+   */
+  ask(subtype: string, fields: Record<string, unknown>, answered: (response: Record<string, unknown> | undefined) => void): void {
     const id = `vscode-${++this.count}`;
-    return new Promise((resolve) => {
-      if (this.write({ type: 'control_request', request_id: id, request: { subtype, ...fields } })) this.waiting.set(id, resolve);
-      else resolve(undefined);
-    });
+    if (this.write({ type: 'control_request', request_id: id, request: { subtype, ...fields } })) this.waiting.set(id, answered);
+    else answered(undefined);
   }
 }

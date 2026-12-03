@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { extname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -104,22 +105,107 @@ export class ChatWindow {
   private picking = false;
   /** How often brain was started: an answer of a brain that was ended since is not passed on. */
   private started = 0;
+  /**
+   * What a page that loads again is shown of the brain that runs, besides the turns it finished: its
+   * "init" line, the questions it waits for, the messages sent that have no result yet, and the lines
+   * of the turn that runs.
+   */
+  private init: Record<string, unknown> | undefined;
+  private readonly asking = new Map<string, Record<string, unknown>>();
+  private sent: string[] = [];
+  private turn: Array<Record<string, unknown>> = [];
+  /** How often the page loaded while brain ran; while it waits for what brain holds, brain's lines are not passed on. */
+  private reloads = 0;
+  private reloading = false;
   private readonly listening: Disposable;
 
+  /** `elsewhere` tells whether another chat window has a conversation open: two brains on one would overwrite each other's turns. */
   constructor(
     private readonly vscode: EditorApi,
     private readonly webview: WebviewLike,
     private readonly host: ChatHost,
+    private readonly elsewhere: (id: string) => boolean,
   ) {
     this.session = new ChatSession(host.start, {
       line: (line) => {
-        if (line.type === 'system' && line.subtype === 'init' && isSessionId(line.session_id)) this.sessionId = line.session_id;
+        this.remember(line);
+        // The conversation the page waits for holds what came meanwhile.
+        if (this.reloading) return;
         if (line.type === 'system' && line.subtype === 'history' && this.skipHistory) return void (this.skipHistory = false);
         this.post({ type: 'line', line });
       },
       exited: (code, problem) => this.post({ type: 'exited', code, problem }),
     });
-    this.listening = webview.onDidReceiveMessage((message) => void this.received(message));
+    // What the editor could not do for the page, such as a search that failed, changes nothing.
+    this.listening = webview.onDidReceiveMessage((message) => void this.received(message).catch(() => undefined));
+  }
+
+  /** The conversation of the brain that runs for this window. */
+  get conversation(): string | undefined {
+    return this.session.running ? this.sessionId : undefined;
+  }
+
+  /** Keeps what a page that loads again is shown (see `reload`). */
+  private remember(line: Record<string, unknown>): void {
+    const id = typeof line.request_id === 'string' ? line.request_id : '';
+    switch (line.type) {
+      case 'control_request':
+        return void this.asking.set(id, line);
+      case 'control_cancel_request':
+        return void this.asking.delete(id);
+      case 'result':
+        // The turn is done: brain holds it now, and says so when asked.
+        this.sent.shift();
+        this.turn = [];
+        return;
+      case 'assistant':
+        // A whole message holds what streamed of it: the pieces are not kept beside it.
+        this.turn = this.turn.filter((kept) => kept.type !== 'stream_event');
+        break;
+      case 'system':
+        if (line.subtype === 'init') {
+          this.init = line;
+          if (isSessionId(line.session_id)) this.sessionId = line.session_id;
+        }
+        // What brain held when it started is part of what it holds.
+        if (line.subtype === 'init' || line.subtype === 'history') return;
+    }
+    this.turn.push(line);
+  }
+
+  /** The conversation brain worked on, where it can be gone on with: one that was never saved, as without a message, cannot. */
+  private resumable(): string | undefined {
+    const id = this.sessionId;
+    return id && existsSync(join(this.host.configDir, 'sessions', `${id}.json`)) ? id : undefined;
+  }
+
+  /**
+   * A page that loads again while brain runs, as after "Reload Webviews" or moving the tab to
+   * another window, knows nothing of the conversation. brain goes on, untouched, also in the middle
+   * of its work: the page is shown the turns brain finished, the messages it still works on with
+   * what came of them so far, and the questions it waits for. All of it as at the point in the
+   * stream where brain answered: what came before is in it, what comes after is passed on as usual.
+   * A brain older than the window cannot say what it holds: it starts again with the conversation.
+   */
+  private reload(): void {
+    const reload = ++this.reloads;
+    const started = this.started;
+    this.reloading = true;
+    this.session.ask('brain_history', {}, (answer) => {
+      // The page loaded once more meanwhile, or another brain was started: what came later shows it.
+      if (reload !== this.reloads || started !== this.started) return;
+      this.reloading = false;
+      // brain ended meanwhile, which the page is told next.
+      if (!answer) return;
+      const finished = answer.subtype === 'success' && isRecord(answer.response) ? answer.response.messages : undefined;
+      if (!Array.isArray(finished)) return this.open(this.resumable());
+      const messages = [...finished, ...this.sent.filter(Boolean).map((text) => ({ role: 'user', content: [{ type: 'text', text }] }))];
+      this.post({ type: 'started', resumed: true, keep: false });
+      if (this.init) this.post({ type: 'line', line: this.init });
+      if (messages.length) this.post({ type: 'line', line: { type: 'system', subtype: 'history', messages } });
+      for (const line of [...this.turn, ...this.asking.values()]) this.post({ type: 'line', line });
+      this.post({ type: 'busy', count: this.sent.length });
+    });
   }
 
   /** Tells the page something; a page that is gone is not told. */
@@ -144,6 +230,11 @@ export class ChatWindow {
     this.sessionId = resume;
     this.skipHistory = keep;
     this.started += 1;
+    this.init = undefined;
+    this.asking.clear();
+    this.sent = [];
+    this.turn = [];
+    this.reloading = false;
     this.session.open(this.host.command(), this.cwd(), env, resume);
     this.post({ type: 'started', resumed: resume !== undefined, keep });
   }
@@ -153,17 +244,15 @@ export class ChatWindow {
     switch (message.type) {
       case 'ready':
         this.post({ type: 'selection', label: this.host.selectionLabel() });
-        // A page that loads again while brain runs, such as after "Reload Webviews", knows nothing
-        // of the conversation: brain starts again with it, and shows it to the page from the start.
-        if (!this.session.running) this.open();
-        else if (this.sessionId) this.open(this.sessionId);
-        return;
+        return this.session.running ? this.reload() : this.open();
       case 'send':
         // brain had ended: it goes on with the conversation, which the page still shows.
-        if (!this.session.running) this.open(this.sessionId, true);
+        if (!this.session.running) this.open(this.resumable(), true);
+        this.sent.push(message.text);
         this.session.send(message.text, message.images);
         return;
       case 'answer':
+        this.asking.delete(message.id);
         return this.session.answer(message.id, message.response);
       case 'interrupt':
         await this.session.request('interrupt');
@@ -187,10 +276,12 @@ export class ChatWindow {
       case 'newChat':
         return this.open();
       case 'restart':
-        return this.open(this.sessionId);
+        // "Start again" of a brain that ended; one that runs, as started again since, goes on.
+        if (!this.session.running) this.open(this.resumable());
+        return;
       case 'resume':
         // An id is a file name in brain's folder and goes on the command line: nothing else is taken.
-        if (isSessionId(message.id)) this.open(message.id);
+        if (isSessionId(message.id) && !this.elsewhere(message.id)) this.open(message.id);
         return;
       case 'history':
         return this.post({ type: 'history', sessions: await this.history() });
@@ -224,8 +315,8 @@ export class ChatWindow {
     const folders = (this.vscode.workspace.workspaceFolders ?? []).map((item) => item.uri.fsPath);
     const summary = async (name: string): Promise<SessionSummary[]> => {
       const id = name.slice(0, -'.json'.length);
-      // Only what brain can go on with: its sessions, not the lists of files kept next to them.
-      if (!name.endsWith('.json') || name.endsWith('.files.json') || !isSessionId(id)) return [];
+      // Only what brain can go on with: its sessions, not the lists of files kept next to them, nor one another window has open.
+      if (!name.endsWith('.json') || name.endsWith('.files.json') || !isSessionId(id) || this.elsewhere(id)) return [];
       const saved = await readJson(join(folder, name));
       if (!isRecord(saved) || typeof saved.cwd !== 'string' || !Array.isArray(saved.messages) || !saved.messages.length) return [];
       if (folders.length && !folders.some((item) => same(item, String(saved.cwd)))) return [];
@@ -297,7 +388,7 @@ export class ChatViews {
   private attach(webview: WebviewLike, onDispose: (listener: () => void) => unknown): ChatWindow {
     webview.options = { enableScripts: true, localResourceRoots: [this.vscode.Uri.joinPath(this.root, 'media'), this.vscode.Uri.joinPath(this.root, 'out')] };
     webview.html = chatPage(webview, this.root, this.vscode.Uri.joinPath, randomBytes(16).toString('base64'));
-    const window = new ChatWindow(this.vscode, webview, this.host);
+    const window: ChatWindow = new ChatWindow(this.vscode, webview, this.host, (id) => [...this.windows].some((other) => other !== window && other.conversation === id));
     this.windows.add(window);
     onDispose(() => {
       this.windows.delete(window);

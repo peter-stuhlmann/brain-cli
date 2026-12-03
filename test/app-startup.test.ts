@@ -320,6 +320,26 @@ describe('plugins', () => {
     expect(r.stderr).toContain('This project switches the plugin "mine@local" off');
   });
 
+  it('a plugin the project switches on runs only once the user agreed to the project, and only where its file counts', async () => {
+    const root = plugin('kit');
+    ws.write('.brain-config/plugins/installed.json', JSON.stringify({ 'kit@local': { root, source: 'local', enabled: false } }));
+    ws.write('.brain/settings.json', JSON.stringify({ enabledPlugins: { 'kit@local': true } }));
+    ws.model.script = Array.from({ length: 3 }, () => ({ text: 'ok' }));
+    const init = async (argv: string[] = []) => {
+      const r = await ask([...argv, '--output-format', 'stream-json', '--verbose']);
+      return { stderr: r.stderr, init: jsonLines(r.stdout)[0]! };
+    };
+    const before = await init();
+    expect(before.init.plugins).toEqual([]);
+    expect(before.stderr).toContain('the settings enabledPlugins kit@local (settings.json)');
+    trustProject(ws.dir, readProjectSettings(ws.dir).hash, 'hooks');
+    const after = await init();
+    expect(after.init.plugins).toEqual([{ name: 'kit', path: root }]);
+    expect(after.init.skills).toContain('kit:hello');
+    // Without the shared settings among the sources, they switch nothing on.
+    expect((await init(['--setting-sources', 'user,local'])).init.plugins).toEqual([]);
+  });
+
   it('without a PATH the programs of plugins are the PATH', async () => {
     const env: NodeJS.ProcessEnv = { BRAIN_CONFIG_DIR: ws.configDir, SystemRoot: process.env.SystemRoot };
     ws.model.script = [{ text: 'ok' }];

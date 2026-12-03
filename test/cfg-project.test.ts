@@ -62,6 +62,18 @@ describe('readProjectSettings', () => {
     expect(readProjectSettings(scratch.root)).toMatchObject({ acting: [], needsAgreement: false });
   });
 
+  it('counts each plugin a file switches on, by its id; switching off, and what cannot be a plugin, need no agreement', () => {
+    scratch.write('.brain/settings.json', JSON.stringify({ enabledPlugins: { 'kit@team': true, 'off@team': false, '../../x': true, 'odd@team': 'yes' } }));
+    scratch.write('.brain/settings.local.json', JSON.stringify({ enabledPlugins: { mine: true } }));
+    expect(readProjectSettings(scratch.root)).toMatchObject({
+      acting: ['enabledPlugins kit@team (settings.json)', 'enabledPlugins mine (settings.local.json)'],
+      needsAgreement: true,
+    });
+    scratch.write('.brain/settings.json', JSON.stringify({ enabledPlugins: { 'off@team': false } }));
+    scratch.write('.brain/settings.local.json', JSON.stringify({ enabledPlugins: ['kit@team'] }));
+    expect(readProjectSettings(scratch.root)).toMatchObject({ acting: [], needsAgreement: false });
+  });
+
   it('asks for agreement to the sub-agents of the project that act on their own, and to skills with hooks', () => {
     const file = scratch.write('.brain/agents/bold.md', 'bold');
     const base = { name: 'bold', description: 'Bold.', prompt: 'Do.', source: 'project' as const, file };

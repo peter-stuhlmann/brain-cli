@@ -72,7 +72,9 @@ export type ToView =
   | { type: 'files'; query: string; files: string[] }
   | { type: 'picked'; files: PickedFile[] }
   /** The file in front and the lines selected in it, which brain sees too; undefined when there is none. */
-  | { type: 'selection'; label: string | undefined };
+  | { type: 'selection'; label: string | undefined }
+  /** How many messages brain still works on, for a page that loaded again while it works. */
+  | { type: 'busy'; count: number };
 
 /** The webview's handle on its host, as `acquireVsCodeApi()` gives it (as far as the page uses it). */
 export interface HostApi {

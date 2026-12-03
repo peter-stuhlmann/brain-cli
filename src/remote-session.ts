@@ -8,7 +8,8 @@ import { recorderHint, Recording, type RecorderSpec } from './voice.js';
 
 /**
  * What the requests of a program at the other end of the stream (the chat window of the
- * editor) act on in a session: its mode, model, effort, web tools and speech input.
+ * editor) act on in a session: its mode, model, effort, web tools and speech input, and the
+ * conversation so far, for a window that loads again.
  */
 
 /** The tools that reach the web, which the window switches on and off together. */
@@ -22,6 +23,8 @@ export interface ControlOptions {
   signal: AbortSignal;
   /** The way to record from the microphone; undefined where nothing can. */
   findRecorder: () => RecorderSpec | undefined;
+  /** The conversation as far as the program was told it is done (see `ControlTarget.history`). */
+  history: () => unknown[];
 }
 
 /** The session as the requests of the program change it; `dispose` throws a recording away that still runs. */
@@ -80,6 +83,7 @@ export function sessionControl(session: Pick<SessionSetup, 'agent' | 'approver' 
       if (status().web !== 'none') agent.switchTools(WEB_TOOLS, on);
     },
     status,
+    history: options.history,
     startRecording: () => {
       if (recording) throw new ControlError('A recording runs already.');
       if (!agent.transcriber) throw new ControlError('Speech input needs a model that writes down speech: set models.voice (e.g. whisper-1), or check the model again with brain config check.');

@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { basename, dirname, join, relative } from 'node:path';
 import { extractTarGz, extractZip } from './archive.js';
-import { isFolder, MANIFEST_DIRS, MB, PluginError, pluginsDir, readdirNames } from './plugin-common.js';
+import { inside, isFolder, MANIFEST_DIRS, MB, PluginError, pluginsDir, readdirNames } from './plugin-common.js';
 
 /**
  * Getting the files of plugins and marketplaces: from Git repositories, from the web, out of
@@ -76,21 +76,62 @@ export function freshFolder(): string {
   return mkdtempSync(join(pluginsDir(), '.fetch-'));
 }
 
-/** Copies a plugin folder; what belongs to version control stays behind. */
-export function copyFolder(from: string, to: string): void {
-  rmSync(to, { recursive: true, force: true });
-  mkdirSync(dirname(to), { recursive: true });
-  cpSync(from, to, { recursive: true, filter: (source) => basename(source) !== '.git' && basename(source) !== 'node_modules' });
+/** What a copy of a plugin leaves behind: what belongs to version control, and what a package manager fetches. */
+const LEFT_BEHIND = new Set(['.git', 'node_modules']);
+
+/** The real place of a path, links followed; undefined for a link that leads nowhere. */
+function realPlace(path: string): string | undefined {
+  try {
+    return realpathSync(path);
+  } catch {
+    return undefined;
+  }
 }
 
-/** Moves a folder; across drives it is copied. */
+/**
+ * The first link in `folder` (the folders it is in being `above`) that leads nowhere, out of
+ * `bounds`, or back up into one of those folders, where a copy that follows links would never end.
+ */
+function strayLink(folder: string, bounds: string, above: string[] = []): string | undefined {
+  const along = [...above, folder];
+  for (const entry of readdirSync(folder, { withFileTypes: true })) {
+    if (LEFT_BEHIND.has(entry.name)) continue;
+    const path = join(folder, entry.name);
+    const place = entry.isSymbolicLink() ? realPlace(path) : path;
+    if (place === undefined || !inside(bounds, place) || along.some((outer) => inside(place, outer))) return path;
+    const found = isFolder(place) ? strayLink(place, bounds, along) : undefined;
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/**
+ * Copies a plugin folder; what belongs to version control stays behind. Links are replaced by
+ * what they lead to, so that the copy stands on its own, but only links that stay within
+ * `within`, the repository or marketplace the plugin came with: a link out of it would have
+ * brain take files of the user (keys, say) for files of the plugin and show them to the model.
+ */
+export function copyFolder(from: string, to: string, within = from): void {
+  const refusal = (link: string) => new PluginError(`The plugin at ${from} has a link that leads out of where it came from, or nowhere: ${link}. Nothing was installed.`);
+  const bounds = realpathSync(within);
+  const start = realPlace(from);
+  if (start === undefined || !inside(bounds, start)) throw refusal(from);
+  const stray = strayLink(start, bounds);
+  if (stray !== undefined) throw refusal(join(from, relative(start, stray)));
+  rmSync(to, { recursive: true, force: true });
+  mkdirSync(dirname(to), { recursive: true });
+  cpSync(start, to, { recursive: true, dereference: true, filter: (source) => !LEFT_BEHIND.has(basename(source)) });
+}
+
+/** Moves a folder; across drives it is copied. Links stay as they are, as they do when it is moved. */
 export function moveFolder(from: string, to: string): void {
   rmSync(to, { recursive: true, force: true });
   mkdirSync(dirname(to), { recursive: true });
   try {
     renameSync(from, to);
   } catch {
-    cpSync(from, to, { recursive: true });
+    // Without verbatimSymlinks, a link within the folder would be made to point into the old one, which goes.
+    cpSync(from, to, { recursive: true, verbatimSymlinks: true });
     rmSync(from, { recursive: true, force: true });
   }
 }

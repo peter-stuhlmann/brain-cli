@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { QUIET_GIT, repositoryRunsPrograms } from './git-config.js';
 
 /**
  * Git worktrees: a second copy of the repository on a branch of its own, so that work
@@ -28,11 +29,15 @@ export class WorktreeError extends Error {}
 /** Runs Git with these arguments in a folder and resolves to what it printed, trimmed. Fails with a WorktreeError. */
 export type GitRunner = (args: string[], cwd: string) => Promise<string>;
 
-/** A GitRunner that starts `program`, which is Git unless a test says otherwise. */
-export function gitRunner(program = 'git'): GitRunner {
+/**
+ * A GitRunner that starts `program`, which is Git unless a test says otherwise, with `options`
+ * first. By default its `status` and `ls-files` start no file system monitor the repository's
+ * config names: they run without a question.
+ */
+export function gitRunner(program = 'git', options: string[] = QUIET_GIT): GitRunner {
   return (args, cwd) =>
     new Promise((done, fail) => {
-      execFile(program, args, { cwd, windowsHide: true, timeout: 120_000, maxBuffer: 20_000_000 }, (error, stdout, stderr) => {
+      execFile(program, [...options, ...args], { cwd, windowsHide: true, timeout: 120_000, maxBuffer: 20_000_000 }, (error, stdout, stderr) => {
         if (!error) return done(String(stdout).trim());
         // A program that cannot be started at all: Git is missing, or the folder to run it in.
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return fail(new WorktreeError(existsSync(cwd) ? 'Git is not installed.' : `The folder ${cwd} does not exist.`));
@@ -113,10 +118,24 @@ async function copyIncluded(repo: string, path: string, run: GitRunner): Promise
 }
 
 /**
- * Makes the worktree `name` for the repository `cwd` is in, or takes it up again when it
- * exists. Its folder is kept out of version control.
+ * Asked with the command that checks a worktree out, where the repository's own config names
+ * programs that the checkout starts (its filters): throws to refuse. Hooks never run, see QUIET_GIT.
  */
-export async function createWorktree(cwd: string, name: string, baseRef: 'fresh' | 'head' = 'fresh', run: GitRunner = git): Promise<Worktree> {
+export type CheckoutApproval = (command: string) => Promise<void>;
+
+/**
+ * Makes the worktree `name` for the repository `cwd` is in, or takes it up again when it
+ * exists. Its folder is kept out of version control. With `approve` (a worktree the model asked
+ * for) a checkout that starts programs of the repository is asked about first.
+ */
+export async function createWorktree(
+  cwd: string,
+  name: string,
+  baseRef: 'fresh' | 'head' = 'fresh',
+  run: GitRunner = git,
+  approve?: CheckoutApproval,
+  runsPrograms: (cwd: string) => boolean = repositoryRunsPrograms,
+): Promise<Worktree> {
   if (!/^[A-Za-z0-9][\w.-]*$/.test(name)) throw new WorktreeError(`The worktree name "${name}" may only contain letters, digits, "-", "_" and ".".`);
   const repo = await repositoryRoot(cwd, run);
   if (!repo) throw new WorktreeError('A worktree needs a Git repository, and this folder is not in one.');
@@ -128,13 +147,16 @@ export async function createWorktree(cwd: string, name: string, baseRef: 'fresh'
     const base = await run(['merge-base', 'HEAD', await baseCommit(repo, baseRef, run)], path).catch(() => run(['rev-parse', 'HEAD'], path));
     return { name, path, branch, repo, base, reused: true };
   }
-  mkdirSync(folder, { recursive: true });
-  // Everything in this folder is another copy of the repository: Git must not list it as new files.
-  if (!existsSync(join(folder, '.gitignore'))) writeFileSync(join(folder, '.gitignore'), '*\n');
   const base = await baseCommit(repo, baseRef, run);
   const branches = await run(['branch', '--list', branch], repo);
   // A branch of that name left from before is taken up; otherwise a new one starts at the base.
-  await run(branches ? ['worktree', 'add', path, branch] : ['worktree', 'add', '-b', branch, path, base], repo);
+  const add = branches ? ['worktree', 'add', path, branch] : ['worktree', 'add', '-b', branch, path, base];
+  // Asked before anything is made, so that a refusal leaves nothing behind.
+  if (approve && runsPrograms(repo)) await approve(`git ${add.join(' ')}`);
+  mkdirSync(folder, { recursive: true });
+  // Everything in this folder is another copy of the repository: Git must not list it as new files.
+  if (!existsSync(join(folder, '.gitignore'))) writeFileSync(join(folder, '.gitignore'), '*\n');
+  await run(add, repo);
   await copyIncluded(repo, path, run);
   return { name, path, branch, repo, base, reused: false };
 }

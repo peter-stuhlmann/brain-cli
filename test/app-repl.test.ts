@@ -138,10 +138,28 @@ describe('while the model works', () => {
     await until(() => ws.model.requests.length === 1);
     await s.say('/help');
     await s.say('!echo later');
+    // What is typed meanwhile stays too, after the messages that waited, each on a line of its own.
+    await s.tty.type('draft');
     await s.tty.press('escape');
     await s.tty.waitFor('Stopped.');
-    await s.tty.waitFor('/help !echo later');
+    await s.tty.waitFor(/\/help\n.* !echo later\n.* draft$/m);
     await s.tty.press('ctrl+c');
+    await s.leave();
+  });
+
+  it('Ctrl+C in a question of the turn stops the turn and leaves what is typed in the input line', async () => {
+    ws.model.script = [{ tool: { name: 'shell', args: { command: 'node -e "1"' } }, delayMs: 1500 }, { text: 'never' }];
+    const s = start();
+    await s.ready();
+    await s.say('work');
+    await until(() => ws.model.requests.length === 1);
+    await s.tty.type('my next message');
+    await s.tty.waitFor('Run this command?');
+    await s.tty.press('ctrl+c');
+    await s.tty.waitFor('Stopped.');
+    await s.tty.waitFor((screen) => inputRows(screen).join() === `${GLYPH.prompt} my next message`);
+    expect(ws.model.requests).toHaveLength(1);
+    await s.tty.press('ctrl+c'); // the line, as always
     await s.leave();
   });
 

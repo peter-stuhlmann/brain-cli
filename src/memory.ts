@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import type { ClaudeFolders } from './claude-files.js';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { configDir } from './config.js';
@@ -51,14 +52,53 @@ export function trustImports(files: string[]): void {
  * The folder of the notes the model keeps about a project. A worktree that brain made shares
  * the notes of its repository, since it is the same project.
  */
-export function memoryDirFor(cwd: string, base = join(configDir(), 'projects')): string {
+export function memoryDirFor(cwd: string, base = join(configDir(), 'projects'), platform: NodeJS.Platform = process.platform): string {
+  return join(projectFolderFor(cwd, base, platform), 'memory');
+}
+
+/** The file in the folder of a project that names the project it belongs to. */
+const OWNER_FILE = 'project';
+
+/**
+ * The folder of a project in brain's own folder (its notes, its scheduled prompts), named after
+ * its path. Two paths can come to the same name ("/a/b-c" and "/a-b/c"), so the folder notes
+ * whose it is, and another project gets one of its own: it must not read the notes of the first.
+ */
+export function projectFolderFor(cwd: string, base = join(configDir(), 'projects'), platform: NodeJS.Platform = process.platform): string {
   const project = resolve(cwd).replace(/[\\/]\.brain[\\/]worktrees[\\/][^\\/]+([\\/].*)?$/, '');
   // The root of the disk ("/") leaves no name: it is called "root".
   const name = project
     .replace(/[:\\/]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .replace(/^$/, 'root');
-  return join(base, name, 'memory');
+  const folder = join(base, name);
+  const marker = join(folder, OWNER_FILE);
+  let owner = ownerOf(marker);
+  if (owner === undefined) {
+    try {
+      // The first project to come claims the folder, also one that has notes from before it was marked.
+      // Only below a base that is there: brain's own folder is not made just for this.
+      if (!existsSync(folder)) mkdirSync(folder);
+      writeFileSync(marker, `${project}\n`, { flag: 'wx' });
+      return folder;
+    } catch {
+      // Another session claimed it at the same moment, or brain's folder cannot be written.
+      owner = ownerOf(marker);
+    }
+  }
+  // Windows does not tell C:\Work from c:\work.
+  const key = platform === 'win32' ? project.toLowerCase() : project;
+  if (owner === undefined || (platform === 'win32' ? owner.toLowerCase() : owner) === key) return folder;
+  return `${folder}-${createHash('sha256').update(key).digest('hex').slice(0, 8)}`;
+}
+
+/** The project a folder of `projectFolderFor` was claimed by; undefined while it is nobody's. */
+function ownerOf(marker: string): string | undefined {
+  try {
+    return readFileSync(marker, 'utf8').trim();
+  } catch {
+    return undefined;
+  }
 }
 
 /** A file as the model is told about it: its path relative to the project where it is inside. */

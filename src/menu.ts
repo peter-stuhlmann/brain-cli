@@ -1,4 +1,4 @@
-import type readline from 'node:readline';
+import type { KeyStroke } from './keybindings.js';
 import { truncate } from './text.js';
 import { GLYPH, pc, theme } from './theme.js';
 
@@ -41,14 +41,21 @@ export interface Menu<R> {
   /** The rows of the menu for a width. */
   rows(columns: number): string[];
   /**
-   * What a key does. `text` is what it typed, `key` the key as the line editor names it. `typing` is
-   * true while the user may still be typing a message: then letters and digits do not answer.
+   * What a key does. `text` is the character it typed, `key` the key. `typing` is true while the
+   * user may still be typing a message: then letters and digits do not answer.
    */
-  press(text: string | undefined, key: readline.Key | undefined, typing: boolean): MenuStep<R>;
+  press(text: string | undefined, key: KeyStroke | undefined, typing: boolean): MenuStep<R>;
+}
+
+/** The name of a key in a menu: "up", "enter", "j"; empty for no key. Ctrl+J is the line feed, which some programs send for Enter. */
+function nameOf(key: KeyStroke | undefined): string {
+  if (!key) return '';
+  if (key.ctrl && key.key === 'j') return 'enter';
+  return key.ctrl || key.alt ? '' : key.key;
 }
 
 /** The entry an arrow key (or j and k, or Tab) moves to; undefined for any other key. */
-function moved(name: string | undefined, typing: boolean, index: number, count: number): number | undefined {
+function moved(name: string, typing: boolean, index: number, count: number): number | undefined {
   if (name === 'up' || (name === 'k' && !typing)) return (index - 1 + count) % count;
   if (name === 'down' || name === 'tab' || (name === 'j' && !typing)) return (index + 1) % count;
   return undefined;
@@ -61,8 +68,6 @@ function pickedByKey<T>(choices: Choice<T>[], text: string): number | undefined 
   return /^[1-9]$/.test(text) && Number(text) <= choices.length ? Number(text) - 1 : undefined;
 }
 
-const isEnter = (name: string | undefined) => name === 'return' || name === 'enter';
-
 /** A menu navigated with the arrow keys (or j/k, a digit, or a choice's own key); Enter takes the entry. `choices` must not be empty. */
 export function singleChoiceMenu<T>(choices: Choice<T>[], initial: number): Menu<T> {
   let index = Math.min(Math.max(initial, 0), choices.length - 1);
@@ -74,8 +79,8 @@ export function singleChoiceMenu<T>(choices: Choice<T>[], initial: number): Menu
     keysHint: ' (↑/↓ to move, Enter to select)',
     rows: (columns) => menuLines(choices, index, columns),
     press(text, key, typing) {
-      const name = key?.name;
-      if (isEnter(name)) return picked(index);
+      const name = nameOf(key);
+      if (name === 'enter') return picked(index);
       const next = moved(name, typing, index, choices.length);
       if (next !== undefined) {
         index = next;
@@ -102,8 +107,8 @@ export function multipleChoiceMenu<T>(choices: Choice<T>[]): Menu<T[]> {
         columns,
       ),
     press(text, key, typing) {
-      const name = key?.name;
-      if (isEnter(name)) {
+      const name = nameOf(key);
+      if (name === 'enter') {
         const chosen = choices.filter((_, i) => ticked.has(i));
         return { result: chosen.map((choice) => choice.value), summary: chosen.map((choice) => choice.label).join(', ') || 'none' };
       }

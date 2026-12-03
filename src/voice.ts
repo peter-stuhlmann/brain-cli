@@ -85,6 +85,12 @@ const realSpawn: Spawner = (file, args, { env }) => spawn(file, args, { env, std
 /** How long a recorder gets to save its file once it was told to stop. */
 const STOP_MS = 5000;
 
+/** Where the end of brain is heard: `process`. */
+export interface ExitEvents {
+  once(event: 'exit', listener: () => void): unknown;
+  off(event: 'exit', listener: () => void): unknown;
+}
+
 /** A recording that runs. */
 export class Recording {
   private ended: Promise<number | null>;
@@ -96,8 +102,12 @@ export class Recording {
     private dir: string,
     private out: string,
     private stopMs: number,
+    exits: ExitEvents,
   ) {
     child.stderr?.on('data', (chunk: Buffer) => (this.errors += chunk.toString()));
+    // The recorder is a program of its own and would outlive brain, with the microphone on.
+    const end = () => child.kill();
+    exits.once('exit', end);
     this.ended = new Promise((done) => {
       child.on('error', (err) => {
         this.errors += err.message;
@@ -105,14 +115,18 @@ export class Recording {
       });
       child.on('close', (code) => done(code));
     });
+    void this.ended.then(() => exits.off('exit', end));
   }
 
-  /** Starts recording into a file of a folder of its own. `stopMs` is how long it gets to save the file once told to stop. */
-  static start(spec: RecorderSpec, env: NodeJS.ProcessEnv = process.env, run: Spawner = realSpawn, stopMs = STOP_MS): Recording {
+  /**
+   * Starts recording into a file of a folder of its own. `stopMs` is how long it gets to save the
+   * file once told to stop; `exits` where the end of brain is heard, which ends the recording too.
+   */
+  static start(spec: RecorderSpec, env: NodeJS.ProcessEnv = process.env, run: Spawner = realSpawn, stopMs = STOP_MS, exits: ExitEvents = process): Recording {
     const dir = mkdtempSync(join(tmpdir(), 'brain-voice-'));
     const out = join(dir, 'speech.wav');
     const child = run(spec.file, spec.args(out), { env: { ...env, ...spec.env?.(out) } });
-    return new Recording(spec, child, dir, out, stopMs);
+    return new Recording(spec, child, dir, out, stopMs, exits);
   }
 
   /** Ends the recording and gives what was recorded, as WAV. Throws when the program failed. */
@@ -208,6 +222,13 @@ export class VoiceInput {
     const started = this.begin();
     if (started) this.waitForRelease(started);
     return true;
+  }
+
+  /** The session ends: a recording that runs is thrown away, so the microphone is not left on. */
+  dispose(): void {
+    this.stopWaiting();
+    this.recording?.cancel();
+    this.recording = undefined;
   }
 
   /** Esc: throws a recording away. Returns false when none runs. */

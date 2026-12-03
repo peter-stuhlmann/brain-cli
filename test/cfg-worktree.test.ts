@@ -3,6 +3,8 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createWorktree, gitRunner, randomName, removeWorktree, repositoryRoot, worktreeHasWork, WorktreeError, type GitRunner } from '../src/worktree.js';
+import { checkoutApproval } from '../src/agent/session-worktree.js';
+import type { ApprovalRequest } from '../src/approval.js';
 import { useScratch } from './support/cfg-files.js';
 
 const scratch = useScratch('brain-cfg-worktree-');
@@ -42,7 +44,7 @@ describe('gitRunner', () => {
 
   it('fails with the last line Git printed to stderr', async () => {
     await expect(realGit(['rev-parse', '--no-such-option-for-tests'], scratch.root)).rejects.toThrow(WorktreeError);
-    const node = gitRunner(process.execPath);
+    const node = gitRunner(process.execPath, []);
     await expect(node(['-e', 'console.error("first\\nlast line");process.exit(2)'], scratch.root)).rejects.toThrow(/^last line$/);
     await expect(node(['-e', 'process.exit(3)'], scratch.root)).rejects.toThrow(/^Command failed/);
     expect(await node(['-e', 'console.log("  out  ")'], scratch.root)).toBe('out');
@@ -77,6 +79,54 @@ describe('createWorktree', () => {
     await expect(createWorktree(scratch.root, 'a/b')).rejects.toThrow(WorktreeError);
     const outside: GitRunner = () => Promise.reject(new WorktreeError('not a git repository'));
     await expect(createWorktree(scratch.root, 'ok', 'fresh', outside)).rejects.toThrow('A worktree needs a Git repository, and this folder is not in one.');
+  });
+
+  it("asks before checking out a worktree for the model where that starts the repository's own programs, and makes nothing when refused", async () => {
+    const repo = repository();
+    const asked: string[] = [];
+    const refuse = async (command: string) => {
+      asked.push(command);
+      throw new WorktreeError('The user said no.');
+    };
+    await expect(createWorktree(repo, 'filtered', 'head', realGit, refuse, () => true)).rejects.toThrow('The user said no.');
+    const [command = ''] = asked;
+    expect(command.startsWith('git worktree add -b worktree-filtered ')).toBe(true);
+    expect(command).toContain(join('.brain', 'worktrees', 'filtered'));
+    expect(command.endsWith(` ${sh(['rev-parse', 'HEAD'], repo)}`)).toBe(true);
+    expect(existsSync(join(repo, '.brain'))).toBe(false);
+    // Nothing of the repository runs: nobody is asked.
+    const tree = await createWorktree(repo, 'plain', 'head', realGit, refuse, () => false);
+    expect(asked).toHaveLength(1);
+    expect(existsSync(tree.path)).toBe(true);
+  });
+
+  it("runs a filter of the repository's own config only once the user agreed to the worktree", async () => {
+    const repo = repository();
+    writeFileSync(join(repo, '.gitattributes'), '*.txt filter=mark\n');
+    sh(['add', '.gitattributes'], repo);
+    sh(['commit', '-q', '-m', 'attributes'], repo);
+    const mark = join(repo, 'smudged').replace(/\\/g, '/');
+    sh(['config', 'filter.mark.smudge', `${JSON.stringify(process.execPath.replace(/\\/g, '/'))} -e "require('fs').writeFileSync('${mark}', ''); process.stdin.pipe(process.stdout)"`], repo);
+    let agreed = false;
+    const agree = async () => {
+      expect(existsSync(mark)).toBe(false);
+      agreed = true;
+    };
+    await createWorktree(repo, 'filtered', 'head', realGit, agree);
+    expect(agreed).toBe(true);
+    expect(existsSync(mark)).toBe(true);
+  });
+
+  it('asks the user as for a shell command, and refuses with what the approver says', async () => {
+    const requests: ApprovalRequest[] = [];
+    const answering = (answer: string | null) => checkoutApproval({ request: async (request) => (requests.push(request), answer) });
+    await expect(answering('The user denied this action.')('git worktree add x')).rejects.toThrow(new WorktreeError('The user denied this action.'));
+    await expect(answering(null)('git worktree add y')).resolves.toBeUndefined();
+    expect(requests.map((request) => [request.kind, request.subject])).toEqual([
+      ['shell', 'git worktree add x'],
+      ['shell', 'git worktree add y'],
+    ]);
+    expect(requests[0]?.details).toContain("the repository's own Git config names (filters)");
   });
 
   it('needs a commit to start from', async () => {

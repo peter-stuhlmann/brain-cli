@@ -23,7 +23,8 @@ function emphasis(escaped: string): string {
   const marked = escaped
     .replace(/\0/g, '')
     .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label: string, url: string) => `${keep(`<a href="#" data-link="${url}">`)}${label}${keep('</a>')}`)
-    .replace(/(^|[\s(])(https?:\/\/[^\s<]+[^\s<.,;:!?)])/g, (_, before: string, url: string) => `${before}${keep(`<a href="#" data-link="${url}">${url}</a>`)}`)
+    // A bare address ends where a link kept before it starts.
+    .replace(/(^|[\s(])(https?:\/\/[^\s<\0]+[^\s<\0.,;:!?)])/g, (_, before: string, url: string) => `${before}${keep(`<a href="#" data-link="${url}">${url}</a>`)}`)
     .replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/g, '<strong>$1</strong>')
     .replace(/__(?=\S)([\s\S]*?\S)__/g, '<strong>$1</strong>')
     .replace(/(^|[^\w*])\*(?=\S)([^*]*?\S)\*(?!\w)/g, '$1<em>$2</em>')

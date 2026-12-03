@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { instructionsFor, loadInstructions, matchesPaths, type InstructionOptions, type Instructions } from '../src/instructions.js';
@@ -15,6 +15,7 @@ afterEach(() => healAll());
 function project(): { root: string; options: (more?: Partial<InstructionOptions>) => InstructionOptions } {
   const root = scratch.folder('project');
   mkdirSync(join(root, '.git'));
+  writeFileSync(join(root, '.git', 'HEAD'), 'ref: refs/heads/main\n');
   return { root, options: (more = {}) => ({ userDir: scratch.folder('home', '.brain'), ...more }) };
 }
 

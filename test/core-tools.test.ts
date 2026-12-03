@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -9,7 +9,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { ApprovalRequest } from '../src/approval.js';
 import { attachMentions, describeAttachment } from '../src/mentions.js';
 import { applyEdit, clip, EditError, globToRegExp, listFiles, walk } from '../src/tools/files.js';
-import { createTools, READ_ONLY_TOOLS, renderDiff, SANDBOX_HINT, type ToolContext } from '../src/tools/index.js';
+import { createTools, isNetworkPath, READ_ONLY_TOOLS, renderDiff, SANDBOX_HINT, type ToolContext } from '../src/tools/index.js';
 import { createSessionTools, renderProblems, type LanguageServers, type SessionToolHost } from '../src/tools/session.js';
 import { BackgroundShells } from '../src/tools/shell.js';
 import { nodeCommand, removeDir } from './helpers.js';
@@ -315,6 +315,53 @@ describe('list_dir, glob and grep', () => {
     expect(await call(denied.tools, 'grep', { pattern: 'x', path: tmpdir() })).toBe('NO');
   });
 
+  it('searches only files that really lie in the folder searched, not those behind a link out of it', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'brain-core-outside-'));
+    try {
+      writeFileSync(join(outside, 'key.txt'), 'token: secret');
+      write('a.txt', 'token: here');
+      // A junction on Windows (Git lists the files behind it), a link to the folder elsewhere.
+      symlinkSync(outside, join(dir, 'link'), 'junction');
+      execFileSync('git', ['init', '-q'], { cwd: dir });
+      const { tools, requests } = make({}, (request) => (request.kind === 'read' ? 'NOT ALLOWED' : null));
+      expect(await call(tools, 'grep', { pattern: 'token' })).toBe('a.txt:1:token: here');
+      expect(await call(tools, 'grep', { pattern: 'token', glob: '**/*.txt', files_only: true })).toBe('a.txt');
+      expect(requests).toEqual([]);
+      // Named itself, the folder behind the link is outside the project: that is asked about.
+      expect(await call(tools, 'grep', { pattern: 'token', path: 'link' })).toBe('NOT ALLOWED');
+      expect(await call(tools, 'grep', { pattern: 'token', path: 'link/key.txt' })).toBe('NOT ALLOWED');
+      expect(requests).toEqual([
+        { kind: 'read', subject: realpathSync(outside) },
+        { kind: 'read', subject: realpathSync(outside) },
+      ]);
+      // Once the user agrees, the file found there is searched.
+      const allowed = make();
+      expect(await call(allowed.tools, 'grep', { pattern: 'token', path: 'link/key.txt' })).toBe('link/key.txt:1:token: secret');
+    } finally {
+      await removeDir(outside);
+    }
+  });
+
+  it('asks before it looks at a path on another computer, also before writing there', async () => {
+    expect(isNetworkPath('\\\\host\\share\\a.txt', 'win32')).toBe(true);
+    expect(isNetworkPath('//host/share', 'win32')).toBe(true);
+    expect(isNetworkPath('//host/share', 'linux')).toBe(false);
+    expect(isNetworkPath('C:\\a.txt', 'win32')).toBe(false);
+    expect(isNetworkPath('/a.txt', 'win32')).toBe(false);
+    // Only Windows logs on to another computer when its path is looked at.
+    if (process.platform !== 'win32') return;
+    const share = '\\\\brain-test.invalid\\share';
+    const file = `${share}\\a.txt`;
+    const { tools, requests } = make({}, (request) => (request.kind === 'read' ? 'NOT ALLOWED' : null));
+    expect(await call(tools, 'read_file', { path: file })).toBe('NOT ALLOWED');
+    expect(await call(tools, 'grep', { pattern: 'x', path: share })).toBe('NOT ALLOWED');
+    expect(await call(tools, 'list_dir', { path: share })).toBe('NOT ALLOWED');
+    expect(await call(tools, 'write_file', { path: file, content: 'x' })).toBe('NOT ALLOWED');
+    expect(await call(tools, 'edit_file', { path: file, old_string: 'a', new_string: 'b' })).toBe('NOT ALLOWED');
+    expect(await call(tools, 'notebook_edit', { notebook_path: `${share}\\b.ipynb`, cell_id: 'c1', new_source: 'x' })).toBe('NOT ALLOWED');
+    expect(requests.map((request) => request.subject)).toEqual([file, `${share}\\`, `${share}\\`, file, file, `${share}\\b.ipynb`]);
+  });
+
   it('stops after 200 matches', async () => {
     write('many.txt', Array.from({ length: 250 }, () => 'hit').join('\n'));
     write('more.txt', 'hit');
@@ -357,6 +404,35 @@ describe('write_file, edit_file and notebook_edit', () => {
     await call(tools, 'read_file', { path: 'a.txt' });
     expect(await call(tools, 'edit_file', { path: 'a.txt', old_string: 'a', new_string: 'b' })).toBe('DENIED');
     expect(readFileSync(join(dir, 'a.txt'), 'utf8')).toBe('a');
+    expect(backups).toEqual([]);
+  });
+
+  it('writes nothing when the turn stopped while the question was open, nor over what changed meanwhile', async () => {
+    const file = write('a.txt', 'a');
+    const stop = new AbortController();
+    // What happens while the user is being asked.
+    let meanwhile = () => {};
+    const { tools, backups } = make({}, () => (meanwhile(), null));
+    meanwhile = () => stop.abort();
+    await expect(call(tools, 'write_file', { path: 'new.txt', content: 'x' }, stop.signal)).rejects.toThrow('The turn was stopped before new.txt was written; nothing was written.');
+    expect(existsSync(join(dir, 'new.txt'))).toBe(false);
+    // Another program makes the file while the question is open.
+    meanwhile = () => writeFileSync(join(dir, 'b.txt'), 'theirs');
+    await expect(call(tools, 'write_file', { path: 'b.txt', content: 'mine' })).rejects.toThrow('b.txt was changed on disk while the change waited for approval, so it was not written. Read it again before changing it.');
+    expect(readFileSync(join(dir, 'b.txt'), 'utf8')).toBe('theirs');
+    // The user saves the file in the editor while the question is open.
+    await call(tools, 'read_file', { path: 'a.txt' });
+    meanwhile = () => {
+      writeFileSync(file, 'saved');
+      utimesSync(file, new Date(2001, 0, 1), new Date(2001, 0, 1));
+    };
+    await expect(call(tools, 'edit_file', { path: 'a.txt', old_string: 'a', new_string: 'b' })).rejects.toThrow('a.txt was changed on disk while the change waited');
+    expect(readFileSync(file, 'utf8')).toBe('saved');
+    // Or deletes it.
+    await call(tools, 'read_file', { path: 'a.txt' });
+    meanwhile = () => rmSync(file);
+    await expect(call(tools, 'write_file', { path: 'a.txt', content: 'b' })).rejects.toThrow('a.txt was changed on disk while the change waited');
+    expect(existsSync(file)).toBe(false);
     expect(backups).toEqual([]);
   });
 

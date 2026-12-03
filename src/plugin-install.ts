@@ -3,7 +3,7 @@ import { basename, join, resolve } from 'node:path';
 import { asText, checkedName, PluginError, pluginsDir } from './plugin-common.js';
 import { copyFolder, fetchRepository, freshFolder, gitAddress, isPluginArchive, isWebAddress, moveFolder, nameFromAddress, pluginFolderIn, readArchive, replaceFolder, unpackArchive } from './plugin-fetch.js';
 import { declarations, dependenciesOf, readManifest, type Plugin, type PluginDependency } from './plugin-manifest.js';
-import { addMarketplace, knownMarketplaceAt, projectMarketplaces, readMarketplaceFile, readMarketplaces, recordInProject, removeMarketplace, sameSource, updateMarketplace, WELL_KNOWN, type Marketplace, type MarketplaceRules } from './plugin-marketplaces.js';
+import { addMarketplace, knownMarketplaceAt, projectMarketplaces, readMarketplaceFile, readMarketplaces, recordInProject, refuseMarketplace, removeMarketplace, sameSource, updateMarketplace, WELL_KNOWN, type Marketplace, type MarketplaceRules } from './plugin-marketplaces.js';
 import { keepAnswers, readAnswers, unanswered } from './plugin-options.js';
 import { changeScope, describeScope, projectSwitches, switchInScope, type Scope } from './plugin-project.js';
 import {
@@ -99,11 +99,17 @@ function stagingFolder(job: Job, name: string): string {
   return join(temp, name);
 }
 
-/** The marketplace of that name. One that is not added yet is added if it is well known or the project says where it is. */
+/**
+ * The marketplace of that name. One that is not added yet is added if it is well known or the
+ * project says where it is. One that is added must still be allowed: the rules can be newer.
+ */
 async function marketplaceNamed(name: string, job: Job): Promise<Marketplace> {
   const before = readMarketplaces();
   const known = before[name];
-  if (known) return known;
+  if (known) {
+    refuseMarketplace(known, job.rules);
+    return known;
+  }
   const source = WELL_KNOWN.get(name) ?? projectMarketplaces(job.project)[name];
   if (!source) throw new PluginError(`There is no marketplace "${name}". Add it with: brain plugin marketplace add <folder or address>`);
   const added = await addMarketplace(source, job.rules);
@@ -116,10 +122,13 @@ async function marketplaceNamed(name: string, job: Job): Promise<Marketplace> {
   return added;
 }
 
-/** The marketplace at `source`: one that was added from there already, else it is added now. */
+/** The marketplace at `source`: one that was added from there already (if it is still allowed), else it is added now. */
 async function marketplaceAt(source: string, job: Job): Promise<Marketplace> {
   const known = knownMarketplaceAt(source);
-  if (known) return known;
+  if (known) {
+    refuseMarketplace(known, job.rules);
+    return known;
+  }
   const added = await addMarketplace(source, job.rules);
   job.marketplaces.push(added);
   return added;
@@ -318,18 +327,26 @@ async function installWith(what: string, options: InstallOptions, updating?: str
  * it, and the user's own switch stays as it was.
  */
 export async function installPlugin(what: string, options: InstallOptions = {}): Promise<InstallResult> {
-  // Where an administrator names the marketplaces plugins may come from, a plugin cannot come from anywhere else.
-  const direct = !/^[\w.-]+@[\w.-]+$/.test(what.trim());
-  const rules = options.rules ?? {};
-  if (direct && rules.allowed) throw new PluginError(`An administrator allows plugins only from the marketplaces ${rules.allowed.join(', ') || '(none)'}: install them as name@marketplace.`);
-  if (direct && rules.blocked?.some((blocked) => sameSource(what, blocked))) throw new PluginError(`An administrator has blocked ${what}.`);
+  refuseDirect(what, options.rules);
   return installWith(what, options);
 }
 
-/** Fetches an installed plugin again from where it came from. For whom it is installed and whether it is on stay as they are. */
+/** Refuses a plugin that is to come from elsewhere than a marketplace, where an administrator does not allow that. */
+function refuseDirect(what: string, rules: MarketplaceRules = {}): void {
+  // Where an administrator names the marketplaces plugins may come from, a plugin cannot come from anywhere else.
+  const direct = !/^[\w.-]+@[\w.-]+$/.test(what.trim());
+  if (direct && rules.allowed) throw new PluginError(`An administrator allows plugins only from the marketplaces ${rules.allowed.join(', ') || '(none)'}: install them as name@marketplace.`);
+  if (direct && rules.blocked?.some((blocked) => sameSource(what, blocked))) throw new PluginError(`An administrator has blocked ${what}.`);
+}
+
+/**
+ * Fetches an installed plugin again from where it came from. For whom it is installed and whether
+ * it is on stay as they are. It is fetched only from where an administrator allows it now.
+ */
 export async function updatePlugin(what: string, options: Pick<InstallOptions, 'rules' | 'cwd'> = {}): Promise<InstallResult> {
   const { id, entry } = findInstalled(readInstalled(), what);
-  if (entry.marketplace) await updateMarketplace(entry.marketplace);
+  refuseDirect(entry.source, options.rules);
+  if (entry.marketplace) await updateMarketplace(entry.marketplace, options.rules);
   return installWith(entry.source, options, id);
 }
 

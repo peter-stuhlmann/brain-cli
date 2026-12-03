@@ -98,10 +98,25 @@ export interface McpStatus {
   instructions?: string;
 }
 
+/** Where a value takes an environment variable: `${NAME}`. */
+const VARIABLE = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+
 /** Replaces `${NAME}` by environment variables; a whole value "env:NAME" is read from the variable NAME. */
 export function expandEnv(value: string, env: NodeJS.ProcessEnv = process.env): string {
   if (value.startsWith('env:')) return env[value.slice(4)] ?? '';
-  return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name: string) => env[name] ?? '');
+  return value.replace(VARIABLE, (_, name: string) => env[name] ?? '');
+}
+
+/** The environment variables a value takes, as `expandEnv` fills them in. */
+function variablesIn(value: string): string[] {
+  if (value.startsWith('env:')) return [value.slice(4)];
+  return [...value.matchAll(VARIABLE)].flatMap((match) => match.slice(1, 2));
+}
+
+/** The environment variables of the user a server is given: in its arguments, its environment, its address and its headers. */
+export function variablesOf(server: McpServer): string[] {
+  const values = [...(server.args ?? []), ...Object.values(server.env ?? {}), server.url ?? '', ...Object.values(server.headers ?? {})];
+  return [...new Set(values.flatMap(variablesIn))];
 }
 
 const expandAll = (values: Record<string, string> | undefined, env: NodeJS.ProcessEnv): Record<string, string> =>
@@ -188,6 +203,14 @@ interface Connection {
   client?: MCPClient;
   /** The program started for a server that is not reached over HTTP. */
   program?: ChildProcess;
+  /** Ended: replaced, switched off, or the hub closed. What finishes connecting after that is ended too, and not used. */
+  ended?: boolean;
+}
+
+/** What a server offers once connected. */
+interface Offer {
+  client: MCPClient;
+  definitions: ToolDefinition[];
 }
 
 /** The connections to all MCP servers of a session. */
@@ -232,13 +255,31 @@ export class McpHub {
     };
     const connection: Connection = { config, status };
     this.connections.set(name, connection);
+    let offer: Offer | undefined;
     try {
-      Object.assign(this.tools, await this.connectOne(name, connection));
-      status.state = 'connected';
+      offer = await this.connectOne(name, connection);
     } catch (err) {
-      status.error = messageOf(err);
+      if (!connection.ended) status.error = messageOf(err);
     }
+    // Not reached, or ended while connecting: what was started for it ends, rather than run for nothing.
+    if (!offer || connection.ended) {
+      await this.stop(connection);
+      return status;
+    }
+    this.publish(name, offer, status);
+    status.state = 'connected';
     return status;
+  }
+
+  /** Puts the tools of a server into `tools`, each under a name no other tool of the session has. */
+  private publish(name: string, { client, definitions }: Offer, status: McpStatus): void {
+    for (const definition of definitions) {
+      // A server that lists a tool twice offers it once.
+      if (status.tools.some((info) => info.tool === definition.name)) continue;
+      const info = toolInfo(name, definition, (candidate) => candidate in this.tools);
+      status.tools.push(info);
+      this.tools[info.name] = this.callableTool(name, client, definition, info);
+    }
   }
 
   /** Null when the call may happen, otherwise why not. */
@@ -270,6 +311,7 @@ export class McpHub {
   /** Ends the connection to one server and its program. */
   private async stop(connection: Connection): Promise<void> {
     const { client, program } = connection;
+    connection.ended = true;
     connection.client = undefined;
     connection.program = undefined;
     // The whole program tree is ended first: closing the connection only ends the program itself.
@@ -463,33 +505,29 @@ export class McpHub {
     });
   }
 
-  private async connectOne(name: string, connection: Connection): Promise<ToolSet> {
+  private async connectOne(name: string, connection: Connection): Promise<Offer> {
     const { status } = connection;
     const transport = this.transport(name, connection.config);
+    const connecting = createMCPClient({ transport, onUncaughtError: ignore });
+    // The program starts as connecting begins. It is remembered at once, so that it can be ended
+    // while connecting, too; a server that dies later shows up as failing tool calls.
+    connection.program = startedProgram(transport);
     let client: MCPClient;
     try {
       const seconds = this.timeouts.connect / 1000;
-      client = await withTimeout(createMCPClient({ transport, onUncaughtError: ignore }), this.timeouts.connect, `No answer within ${seconds} seconds.`);
+      client = await withTimeout(connecting, this.timeouts.connect, `No answer within ${seconds} seconds.`);
     } catch (err) {
+      // A connection that comes about after all is of no use any more.
+      void connecting.then((late) => late.close(), ignore);
       if (err instanceof SignInRequired) status.needsSignIn = true;
       throw err;
-    } finally {
-      // A server that dies later shows up as failing tool calls. The program is started while
-      // connecting: it is remembered, so it can be ended even if connecting failed.
-      connection.program = startedProgram(transport);
     }
     connection.client = client;
     status.instructions = client.instructions?.trim().slice(0, MAX_INSTRUCTION_CHARS) || undefined;
 
     const definitions = await this.listTools(client);
     await Promise.all([this.listResources(client, status), this.listPrompts(name, client, status)]);
-    const tools: ToolSet = {};
-    for (const definition of definitions) {
-      const info = toolInfo(name, definition);
-      status.tools.push(info);
-      tools[info.name] = this.callableTool(name, client, definition, info);
-    }
-    return tools;
+    return { client, definitions };
   }
 
   /** The tools a server offers. A server may offer only resources or prompts. */
@@ -540,10 +578,16 @@ export class McpHub {
   }
 }
 
-/** How a tool of a server is listed. */
-function toolInfo(server: string, definition: ToolDefinition): McpToolInfo {
+/**
+ * How a tool of a server is listed: named as `mcpToolName` names it, unless another tool has that
+ * name already. Names are made plain and cut to 64 characters, so two can come out alike: then the
+ * name ends in a short checksum of server and tool instead.
+ */
+function toolInfo(server: string, definition: ToolDefinition, taken: (name: string) => boolean): McpToolInfo {
+  const plain = mcpToolName(server, definition.name);
+  const checksum = createHash('sha256').update(JSON.stringify([server, definition.name])).digest('hex').slice(0, 8);
   return {
-    name: mcpToolName(server, definition.name),
+    name: taken(plain) ? `${plain.slice(0, 55)}_${checksum}` : plain,
     tool: definition.name,
     description: (definition.description ?? definition.title ?? definition.name).trim(),
     readOnly: definition.annotations?.readOnlyHint === true,

@@ -150,17 +150,18 @@ describe('HeadlessOutput', () => {
 
   it('writes the result, with structured output and errors only when there are any', () => {
     vi.useFakeTimers({ now: 10_000 });
-    const info: ResultInfo = { sessionId: 's', ok: false, subtype: 'error_max_turns', result: 'stopped', started: 7_500, turns: 3, usage, cost: 0.25, structured: { a: 1 }, errors: ['too many steps'] };
+    const info: ResultInfo = { sessionId: 's', ok: false, subtype: 'error_max_turns', interrupted: false, result: 'stopped', started: 7_500, turns: 3, usage, cost: 0.25, structured: { a: 1 }, errors: ['too many steps'] };
     const { output, lines } = collecting('json');
     output.denied({ kind: 'edit' }, 'no');
     output.result(info);
     // Tokens written to the cache are reported as Claude Code reports them.
-    output.result({ ...info, ok: true, subtype: 'success', structured: undefined, errors: [], usage: { ...usage, cached: 0, cacheWrite: 3 } });
+    output.result({ ...info, ok: true, subtype: 'success', interrupted: true, structured: undefined, errors: [], usage: { ...usage, cached: 0, cacheWrite: 3 } });
     expect(lines).toEqual([
       {
         type: 'result',
         subtype: 'error_max_turns',
         is_error: true,
+        interrupted: false,
         duration_ms: 2500,
         duration_api_ms: 2500,
         num_turns: 3,
@@ -176,6 +177,7 @@ describe('HeadlessOutput', () => {
         type: 'result',
         subtype: 'success',
         is_error: false,
+        interrupted: true,
         duration_ms: 2500,
         duration_api_ms: 2500,
         num_turns: 3,
@@ -190,7 +192,7 @@ describe('HeadlessOutput', () => {
 
   it('writes no result for text: the answer was printed already', () => {
     const { output, lines } = collecting('text');
-    output.result({ sessionId: 's', ok: true, subtype: 'success', result: 'done', started: 0, turns: 1, usage, cost: 0 });
+    output.result({ sessionId: 's', ok: true, subtype: 'success', interrupted: false, result: 'done', started: 0, turns: 1, usage, cost: 0 });
     expect(lines).toEqual([]);
   });
 

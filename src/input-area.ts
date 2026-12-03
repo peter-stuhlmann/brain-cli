@@ -3,7 +3,7 @@ import type { HistorySearch } from './input.js';
 import type { KeyAction } from './keybindings.js';
 import { endPosition, type LineEditor, type Position } from './line-editor.js';
 import { columnsOf, rowsOf, type ScreenStream } from './terminal-io.js';
-import { cutStyled, truncate, width } from './text.js';
+import { cutStyled, printable, showable, truncate, width } from './text.js';
 import { GLYPH, pc, PROMPT_COLORS, promptPaint, theme } from './theme.js';
 import type { VimInput } from './vim-input.js';
 
@@ -110,8 +110,12 @@ export class InputArea implements Dock {
     return Math.max(20, columnsOf(this.host.screen));
   }
 
+  /**
+   * A row of the area, shortened to the width. It may hold text from outside (a file name in the
+   * editor's selection, what a status line command printed): only brain's colours of it take effect.
+   */
   private cut(text: string): string {
-    return cutStyled(text, this.columns - 1);
+    return cutStyled(printable(text), this.columns - 1);
   }
 
   /** Draws the area again after the line editor handled a key: the editor wipes what stands below the line. */
@@ -201,13 +205,16 @@ export class InputArea implements Dock {
     return lines.map((line) => pc.dim(this.cut(`  ${line}`)));
   }
 
-  /** The suggestions for what is being typed, as rows under the input. */
+  /**
+   * The suggestions for what is being typed, as rows under the input. Their labels and hints come
+   * from outside (file names, what an MCP server says of its prompts): they are shown, not obeyed.
+   */
   private suggestionRows(found: Suggestion[]): string[] {
-    const shown = found.slice(0, MAX_SUGGESTIONS);
+    const shown = found.slice(0, MAX_SUGGESTIONS).map((suggestion) => ({ label: showable(suggestion.label), hint: showable(suggestion.hint ?? '') }));
     const labelWidth = Math.max(...shown.map((suggestion) => width(suggestion.label)));
     const rows = shown.map((suggestion, i) => {
       const label = `${suggestion.label}${' '.repeat(labelWidth - width(suggestion.label))}`;
-      const hint = truncate(suggestion.hint ?? '', Math.max(0, this.columns - labelWidth - 6));
+      const hint = truncate(suggestion.hint, Math.max(0, this.columns - labelWidth - 6));
       return `  ${i === 0 ? theme.accent(label) : label}  ${pc.dim(hint)}`;
     });
     if (found.length > shown.length) rows.push(pc.dim(`  … ${found.length - shown.length} more`));
@@ -224,7 +231,8 @@ export class InputArea implements Dock {
     const waiting = this.options.queued?.() ?? [];
     const rows = waiting
       .slice(0, MAX_QUEUED_SHOWN)
-      .map((text) => pc.dim(`  ${GLYPH.corner} queued: ${truncate(text.replace(/\s+/g, ' '), this.columns - 16)}`));
+      // A scheduled prompt waits here too, which the model wrote.
+      .map((text) => pc.dim(`  ${GLYPH.corner} queued: ${truncate(showable(text).replace(/\s+/g, ' '), this.columns - 16)}`));
     if (waiting.length > MAX_QUEUED_SHOWN) rows.push(pc.dim(`    … ${waiting.length - MAX_QUEUED_SHOWN} more`));
     const guess = this.shownGuess();
     if (guess) rows.push(pc.dim(this.cut(`  ${GLYPH.corner} Tab takes the suggestion: ${guess}`)));

@@ -48,7 +48,8 @@ describe('a menu', () => {
     picked = t.term.select('Pick', choices);
     await t.waitFor(`${P} first`);
     await t.press('x', '9'); // nothing
-    await t.paste('3'); // a paste is read like keys
+    await t.paste('2'); // a paste is meant for a message, not for the menu
+    await t.press('3');
     expect(await picked).toBe(3);
     expect(await t.screen()).toBe('    Pick: first\nPick: second\nPick: third');
   });
@@ -197,17 +198,23 @@ describe('a plain question', () => {
   it('passes Ctrl+C, Ctrl+B and Ctrl+V on to the session, and reported keys the editor knows', async () => {
     const t = open();
     const calls: string[] = [];
-    t.term.onInterrupt = () => calls.push('interrupt');
+    t.term.onInterrupt = (at) => calls.push(`interrupt ${at}`);
     t.term.onBackground = () => (calls.push('background'), true);
     t.term.onPasteImage = (byKey) => void calls.push(`image ${byKey}`);
+    // Ctrl+C takes the question back, as Esc does, and stops what asked it.
+    const dropped = t.term.question('? ');
+    await t.waitFor('?');
+    await t.type('half');
+    await t.press('ctrl+c');
+    expect(await dropped).toBeNull();
     const answer = t.term.question('? ');
     await t.waitFor('?');
-    await t.press('ctrl+c', 'ctrl+b', 'ctrl+v', 'alt+v');
+    await t.press('ctrl+b', 'ctrl+v', 'alt+v');
     await t.send('\x1b[49;5u'); // Ctrl+1, which the line editor knows nothing of
     await t.send('\x1b[97u'); // "a", reported the new way
     await t.press('enter');
     expect(await answer).toBe('a');
-    expect(calls).toEqual(['interrupt', 'background', 'image true', 'image true']);
+    expect(calls).toEqual(['interrupt question', 'background', 'image true', 'image true']);
   });
 
   it('ends with nothing when the terminal closes', async () => {

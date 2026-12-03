@@ -68,14 +68,19 @@ export function switchInScope(cwd: string, scope: ProjectScope, id: string, on: 
 /** What a settings file of a project says about a plugin. */
 export interface Switch {
   on: boolean;
-  /** The settings file that says so. Unknown where the caller read the settings itself. */
-  scope?: ProjectScope;
+  /** The settings file that says so. */
+  scope: ProjectScope;
 }
 
-/** What the settings files of a project say about each plugin. The user's own file wins over the shared one. */
-export function projectSwitches(cwd: string): Record<string, Switch> {
+const PROJECT_SCOPES: readonly ProjectScope[] = ['project', 'local'];
+
+/**
+ * What the settings files of a project say about each plugin, of those files that have a say
+ * (all by default). The user's own file wins over the shared one.
+ */
+export function projectSwitches(cwd: string, scopes: readonly ProjectScope[] = PROJECT_SCOPES): Record<string, Switch> {
   const switches = table<Switch>({});
-  for (const scope of ['project', 'local'] as const) for (const [id, on] of Object.entries(readScope(cwd, scope).enabledPlugins)) switches[id] = { on, scope };
+  for (const scope of PROJECT_SCOPES.filter((one) => scopes.includes(one))) for (const [id, on] of Object.entries(readScope(cwd, scope).enabledPlugins)) switches[id] = { on, scope };
   return switches;
 }
 

@@ -52,6 +52,15 @@ describe('URLs', () => {
     expect(() => parseUrl('http://')).toThrow(new WebError('"http://" is not a valid URL.'));
     expect(hostOf('http://')).toBe('http://');
   });
+
+  it('takes a host with a port and no scheme to be a host, not a scheme', () => {
+    expect(parseUrl('localhost:3000/api?q=1').href).toBe('https://localhost:3000/api?q=1');
+    expect(hostOf('localhost:3000')).toBe('localhost:3000');
+    expect(hostOf('docs.example.com:8443#top')).toBe('docs.example.com:8443');
+    // What has a scheme keeps it, also one that cannot be fetched.
+    expect(parseUrl('mailto:someone@example.com').protocol).toBe('mailto:');
+    expect(parseUrl('http://localhost:3000').href).toBe('http://localhost:3000/');
+  });
 });
 
 describe('fetchPage', () => {

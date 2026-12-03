@@ -127,10 +127,13 @@ async function readLimited(response: Response): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+/** Whether a URL starts with its scheme ("https:", "mailto:"). In "localhost:8080/x" what comes before the port is a host. */
+const HAS_SCHEME = /^[a-z][a-z0-9+.-]*:(?!\d+(?:[/?#]|$))/i;
+
 /** The URL as it is fetched: one without a scheme is taken to be https. Throws for one that is no URL at all. */
 export function parseUrl(url: string): URL {
   try {
-    return new URL(/^[a-z][a-z0-9+.-]*:/i.test(url) ? url : `https://${url}`);
+    return new URL(HAS_SCHEME.test(url) ? url : `https://${url}`);
   } catch {
     throw new WebError(`"${url}" is not a valid URL.`);
   }

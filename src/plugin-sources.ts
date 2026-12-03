@@ -18,7 +18,7 @@ function fetchFolder(entry: MarketplaceEntry, source: string, marketplace: Marke
   const from = resolve(marketplace.root, source);
   if (!inside(marketplace.root, from)) throw new PluginError(`The plugin "${entry.name}" points outside its marketplace.`);
   if (!existsSync(from)) throw new PluginError(`The marketplace lists "${entry.name}" at ${source}, which does not exist.`);
-  copyFolder(from, target);
+  copyFolder(from, target, marketplace.root);
 }
 
 /** The plugin of a marketplace that is a Git repository, or a folder of one. */
@@ -31,7 +31,7 @@ async function fetchFromGit(entry: MarketplaceEntry, source: PluginSource, targe
   try {
     const from = source.source === 'git-subdir' && typeof source.path === 'string' ? resolve(fetched, source.path) : fetched;
     if (!inside(fetched, from) || !existsSync(from)) throw new PluginError(`The plugin "${entry.name}" names a folder that is not in its repository.`);
-    copyFolder(from, target);
+    copyFolder(from, target, fetched);
   } finally {
     rmSync(fetched, { recursive: true, force: true });
   }
@@ -109,7 +109,9 @@ async function fetchFromNpm(entry: MarketplaceEntry, source: PluginSource, targe
   const name = source.package;
   if (typeof name !== 'string' || !NPM_NAME.test(name)) throw new PluginError(`The plugin "${entry.name}" is an npm package, and its marketplace names none that npm would accept ("package").`);
   const registry = (asText(source.registry) ?? npmRegistry()).replace(/\/+$/, '');
-  const listing = await download(`${registry}/${name.replace('/', '%2F')}`, { plainHttp: true, accept: 'application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*' });
+  // Plain http only where the registry was named that way: one reached over https sends its packages over https, too.
+  const plainHttp = /^http:/i.test(registry);
+  const listing = await download(`${registry}/${name.replace('/', '%2F')}`, { plainHttp, accept: 'application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*' });
   const packument = readListing(listing, `What ${registry} says about the package ${name}`);
   const versions = isObject(packument.versions) ? packument.versions : {};
   const version = chooseVersion(versions, isObject(packument['dist-tags']) ? packument['dist-tags'] : {}, asText(source.version));
@@ -117,7 +119,7 @@ async function fetchFromNpm(entry: MarketplaceEntry, source: PluginSource, targe
   const release = versions[version];
   const dist = isObject(release) && isObject(release.dist) ? release.dist : {};
   if (typeof dist.tarball !== 'string') throw new PluginError(`${registry} does not say where to get ${name}@${version}.`);
-  const data = await download(dist.tarball, { plainHttp: true });
+  const data = await download(dist.tarball, { plainHttp });
   checkPackage(data, dist, `${name}@${version}`);
   // An npm tarball keeps everything in a folder "package".
   unpackArchive(data, target, `The package ${name}@${version}`, 1);

@@ -67,6 +67,34 @@ describe('the stored sign-in of a server', () => {
     expect([oauth.clientInformation(), oauth.tokens(), oauth.storedState()]).toEqual([undefined, undefined, undefined]);
   });
 
+  it('keeps a sign-in that was renewed elsewhere while what this connection had was refused', () => {
+    const here = new StoredOAuth('srv', 'https://srv/mcp');
+    const there = new StoredOAuth('srv', 'https://srv/mcp');
+    here.saveClientInformation(CLIENT);
+    here.saveTokens(TOKENS);
+    expect(there.tokens()).toEqual(TOKENS);
+    expect(there.clientInformation()).toEqual(CLIENT);
+    // "here" renews first; the renewal of "there", with the refresh token that is now used up, fails.
+    const renewed = { ...TOKENS, access_token: 'renewed', refresh_token: 'next' };
+    here.saveTokens(renewed);
+    there.invalidateCredentials('tokens');
+    there.invalidateCredentials('all');
+    expect(here.tokens()).toEqual(renewed);
+    // The same for a registration that was done again elsewhere.
+    const registered = { ...CLIENT, client_id: 'again' };
+    here.saveClientInformation(registered);
+    there.invalidateCredentials('client');
+    expect(here.clientInformation()).toEqual(registered);
+
+    // What the server refuses of what this connection has is forgotten.
+    expect(there.tokens()).toEqual(renewed);
+    there.invalidateCredentials('tokens');
+    expect(here.tokens()).toBeUndefined();
+    expect(there.clientInformation()).toEqual(registered);
+    there.invalidateCredentials('client');
+    expect(here.clientInformation()).toBeUndefined();
+  });
+
   it('describes brain to the server, and registers again when asked to', () => {
     const oauth = new StoredOAuth('srv', 'https://srv/mcp');
     oauth.redirect = 'http://127.0.0.1:4321/callback';

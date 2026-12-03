@@ -22,14 +22,14 @@ import { memoryDirFor, StandingInstructions, trustImports, type MemoryOptions } 
 import { ModelTiers, profileFromConfig, tierOf } from './model-tiers.js';
 import { isLocalAddress, Prices, PRICE_LIST_URL, refreshPriceList } from './prices.js';
 import { sharedListId, TaskList, taskListDir } from './tasks.js';
-import { loadSessionPlugins, pluginBinDirs, pluginLspServers, pluginOutputStyleDirs, pluginThemeDirs, type Plugin } from './plugins.js';
+import { loadSessionPlugins, pluginBinDirs, pluginLspServers, pluginOutputStyleDirs, pluginThemeDirs, type LoadOptions, type Plugin } from './plugins.js';
 import { policyPath, type Policy } from './policy.js';
 import { agentGrants, readProjectSettings, type ProjectSettings } from './project.js';
 import { chooseSession } from './session-reports.js';
 import { planSandbox, sandboxWrapper } from './sandbox.js';
 import { findSession, listSessions, loadSession, removeOldSessions, type Session } from './session.js';
 import { parseSettingsFlag, parseSources, type Settings } from './settings.js';
-import { loadSkills, type Skill } from './skills.js';
+import { folderSkills, withPluginSkills, type Skill } from './skills.js';
 import { readMcpConfigs, serversToStart, usePermissionPromptTool, type Servers } from './startup-mcp.js';
 import { askToAgree, bannedTools, gatherSettings, makeApprover, projectAgreement, sessionHooks, type SettingSource } from './startup-settings.js';
 import { findStyle, loadOutputStyles, type OutputStyle } from './styles.js';
@@ -89,6 +89,8 @@ export interface SessionSetup {
   skills: Skill[];
   /** Claude Code's folders that are read as well. */
   claude: ClaudeFolders;
+  /** How the plugins were read, for reading them again: the project, which of its files count, whether the user agreed to it. */
+  pluginLoading: LoadOptions;
   styles: OutputStyle[];
   style?: OutputStyle;
   standing?: StandingInstructions;
@@ -128,6 +130,7 @@ interface Configuration {
   claude: ClaudeFolders;
   /** The user agreed to what the project does on its own. */
   agreed: boolean;
+  pluginLoading: LoadOptions;
   /** Hooks other than the administrator's may run: of skills and sub-agents, too. */
   ownHooks: boolean;
 }
@@ -151,10 +154,10 @@ function keyFromHelper(helper: string, term: Terminal): string | undefined {
 }
 
 /** The plugins of the session, which bring skills, sub-agents, hooks, MCP and language servers, output styles, themes and programs along. */
-async function sessionPlugins(values: Options, policy: Policy | undefined, cwd: string, term: Terminal): Promise<{ plugins: Plugin[]; problems: string[] }> {
+async function sessionPlugins(values: Options, policy: Policy | undefined, options: LoadOptions, term: Terminal): Promise<{ plugins: Plugin[]; problems: string[] }> {
   // Code from the web for one session is a plugin from outside every marketplace: not where an administrator names the allowed ones.
   if (values['plugin-url']?.length && policy?.strictKnownMarketplaces) throw new ConfigError('--plugin-url is switched off: an administrator allows plugins only from certain marketplaces.');
-  const loaded = await loadSessionPlugins({ dirs: values['plugin-dir'], urls: values['plugin-url'], cwd });
+  const loaded = await loadSessionPlugins({ dirs: values['plugin-dir'], urls: values['plugin-url'], ...options });
   for (const note of loaded.notes) term.log(pc.dim(note));
   return { plugins: loaded.plugins, problems: loaded.problems };
 }
@@ -190,20 +193,25 @@ async function readConfiguration({ line: { values }, app, term, policy }: Startu
     app.env,
   );
 
-  const { plugins, problems } = safe ? { plugins: [], problems: [] } : await sessionPlugins(values, policy, cwd, term);
+  const skillsOff = values['disable-slash-commands'] || bare;
+  const ownSkills = skillsOff ? { skills: [], problems: [] } : folderSkills(cwd, claude);
+
+  // What the project brings along. Rules that forbid or ask always hold; what acts without asking needs the user's agreement.
+  // The skills and sub-agents of the project count too: what they allow themselves, their mode, hooks and servers act on their own.
+  const projectAgents = safe ? [] : loadAgents(cwd, undefined, [], claude).agents;
+  const project: ProjectSettings | undefined = safe ? undefined : readProjectSettings(cwd, ownSkills.skills, claude, projectAgents);
+  const agreed = project?.needsAgreement ? await projectAgreement(project, cwd, term) : false;
+
+  // The plugins come after that: a plugin the project switches on acts on its own as well.
+  const pluginLoading: LoadOptions = { cwd, scopes: (['project', 'local'] as const).filter((scope) => sources.has(scope)), agreed };
+  const { plugins, problems } = safe ? { plugins: [], problems: [] } : await sessionPlugins(values, policy, pluginLoading, term);
   for (const problem of problems) term.log(pc.yellow(problem));
   // Their programs can be called by name in shell commands.
   const bins = pluginBinDirs(plugins);
   if (bins.length) app.env.PATH = [...bins, app.env.PATH ?? ''].join(delimiter);
 
-  const skills = values['disable-slash-commands'] || bare ? { skills: [], problems: [] } : loadSkills(cwd, plugins, claude);
+  const skills = skillsOff ? ownSkills : withPluginSkills(ownSkills, plugins);
   for (const problem of skills.problems) term.log(pc.yellow(problem));
-
-  // What the project brings along. Rules that forbid or ask always hold; what acts without asking needs the user's agreement.
-  // The sub-agents of the project count too: their mode, hooks and servers act on their own.
-  const projectAgents = safe ? [] : loadAgents(cwd, undefined, [], claude).agents;
-  const project: ProjectSettings | undefined = safe ? undefined : readProjectSettings(cwd, skills.skills, claude, projectAgents);
-  const agreed = project?.needsAgreement ? await projectAgreement(project, cwd, term, app.columns()) : false;
   const gathered = gatherSettings(config, cwd, sources, flagSettings, policy, agreed, claude);
   const settings = gathered.settings;
   debug('settings', `from ${gathered.from.join(', ')}`);
@@ -221,7 +229,7 @@ async function readConfiguration({ line: { values }, app, term, policy }: Startu
   // Where only the administrator's hooks run, or none, skills bring none either.
   const ownHooks = !bare && !policy?.disableAllHooks && !policy?.allowManagedHooksOnly && !settings.disableAllHooks;
   if (!ownHooks) for (const skill of skills.skills) delete skill.hooks;
-  return { config, profile, settings, settingSources: gathered.from, plugins, problems: [...problems, ...skills.problems], skills: skills.skills, approver, hooks, toolsOn, onlyTools, withoutTools, claude, agreed, ownHooks };
+  return { config, profile, settings, settingSources: gathered.from, plugins, problems: [...problems, ...skills.problems], skills: skills.skills, approver, hooks, toolsOn, onlyTools, withoutTools, claude, agreed, pluginLoading, ownHooks };
 }
 
 /**
@@ -366,14 +374,14 @@ function extraDirectories(values: Options, settings: Settings, cwd: string): str
 
 /** Connects to the MCP servers of the session; returns their tools and every server there is, for sub-agents to start their own. */
 async function connectServers(input: StartupInput, configuration: Configuration, hub: McpHub, cwd: string, start: string): Promise<{ tools: ToolSet; servers: Servers }> {
-  const { line: { values }, app, term, policy } = input;
+  const { line: { values }, term, policy } = input;
   if (!configuration.toolsOn || values['no-mcp']) return { tools: {}, servers: {} };
   const safe = Boolean(values['safe-mode']) || Boolean(values.bare);
   const given = readMcpConfigs(values['mcp-config'] ?? [], start);
   const servers: Servers =
     values['strict-mcp-config'] || values.bare
       ? {}
-      : await serversToStart({ user: configuration.config.mcpServers, plugins: configuration.plugins, policy, cwd, term, project: !safe, columns: app.columns() });
+      : await serversToStart({ user: configuration.config.mcpServers, plugins: configuration.plugins, policy, cwd, term, project: !safe });
   for (const [name, server] of Object.entries(given)) servers[name] = { ...server, source: 'user' };
   if (!Object.keys(servers).length) return { tools: {}, servers };
   term.startSpinner('Connecting to MCP servers');
@@ -412,195 +420,205 @@ export async function startSession(input: StartupInput): Promise<SessionSetup | 
   }
 
   const hub = new McpHub({ cwd, approver, busy: (label) => term.startSpinner(label, true), env: app.env });
-  const mcp = await connectServers(input, configuration, hub, cwd, start);
-  const search = config.search ? { ...config.search, apiKey: resolveApiKey(config.search.apiKey, app.env) } : undefined;
-  const sandbox = sessionSandbox(values, config, policy, app, term, toolsOn, cwd);
+  // What is started for the session ends with it, also when starting it fails half-way: the
+  // programs of MCP and language servers would otherwise outlive brain.
+  let lsp: LspHub | undefined;
+  try {
+    const mcp = await connectServers(input, configuration, hub, cwd, start);
+    const search = config.search ? { ...config.search, apiKey: resolveApiKey(config.search.apiKey, app.env) } : undefined;
+    const sandbox = sessionSandbox(values, config, policy, app, term, toolsOn, cwd);
 
-  const subAgents = sessionSubAgents(values, configuration, cwd);
-  for (const problem of subAgents.problems) term.log(pc.yellow(problem));
-  const mainName = values.agent ?? settings.agent;
-  const mainAgent = mainName ? subAgents.agents.find((item) => item.name === mainName) : undefined;
-  if (mainName && !mainAgent) throw new ConfigError(`There is no sub-agent "${mainName}" to run the session as. Known: ${subAgents.agents.map((item) => item.name).join(', ') || 'none'}.`);
-  if (mainAgent?.permissionMode === 'plan') approver.mode = 'plan';
-  if (mainAgent?.permissionMode === 'acceptEdits') approver.mode = 'edits';
-  if (mainAgent?.permissionMode === 'dontAsk') approver.dontAsk = true;
+    const subAgents = sessionSubAgents(values, configuration, cwd);
+    for (const problem of subAgents.problems) term.log(pc.yellow(problem));
+    const mainName = values.agent ?? settings.agent;
+    const mainAgent = mainName ? subAgents.agents.find((item) => item.name === mainName) : undefined;
+    if (mainName && !mainAgent) throw new ConfigError(`There is no sub-agent "${mainName}" to run the session as. Known: ${subAgents.agents.map((item) => item.name).join(', ') || 'none'}.`);
+    if (mainAgent?.permissionMode === 'plan') approver.mode = 'plan';
+    if (mainAgent?.permissionMode === 'acceptEdits') approver.mode = 'edits';
+    if (mainAgent?.permissionMode === 'dontAsk') approver.dontAsk = true;
 
-  const looks = lookAndFeel(settings, plugins, cwd, term, configuration.claude);
+    const looks = lookAndFeel(settings, plugins, cwd, term, configuration.claude);
 
-  // The instruction files, the rules and the notes of the model about this project.
-  const bare = Boolean(values.bare);
-  const memoryOn = !bare && settings.autoMemoryEnabled !== false;
-  const memoryDir = memoryOn ? (settings.autoMemoryDirectory ? resolve(cwd, settings.autoMemoryDirectory) : memoryDirFor(cwd)) : undefined;
-  const loadedFiles: Array<{ file: string; scope: string; reason: string }> = [];
-  const memoryOptions: MemoryOptions = { managedDir: dirname(policyPath()), memoryDir, claude: configuration.claude, onLoaded: (item, reason) => void loadedFiles.push({ file: item.file, scope: item.scope, reason }) };
-  const standing = bare ? undefined : new StandingInstructions(cwd, memoryOptions);
-  if (standing) await askAboutOutsideImports(standing, term);
-  // The folder of the notes is made when the model first writes there.
-  if (memoryDir) approver.allowFolder(memoryDir);
+    // The instruction files, the rules and the notes of the model about this project.
+    const bare = Boolean(values.bare);
+    const memoryOn = !bare && settings.autoMemoryEnabled !== false;
+    const memoryDir = memoryOn ? (settings.autoMemoryDirectory ? resolve(cwd, settings.autoMemoryDirectory) : memoryDirFor(cwd)) : undefined;
+    const loadedFiles: Array<{ file: string; scope: string; reason: string }> = [];
+    const memoryOptions: MemoryOptions = { managedDir: dirname(policyPath()), memoryDir, claude: configuration.claude, onLoaded: (item, reason) => void loadedFiles.push({ file: item.file, scope: item.scope, reason }) };
+    const standing = bare ? undefined : new StandingInstructions(cwd, memoryOptions);
+    if (standing) await askAboutOutsideImports(standing, term);
+    // The folder of the notes is made when the model first writes there.
+    if (memoryDir) approver.allowFolder(memoryDir);
 
-  const lspServers = !bare && toolsOn ? languageServers(config, plugins, cwd) : {};
-  const lsp = Object.keys(lspServers).length ? new LspHub(cwd, lspServers) : undefined;
-  // Prompts on a schedule. Those that are to last are kept per project.
-  const scheduler = new Scheduler({ file: join(dirname(memoryDirFor(cwd)), 'scheduled.json') });
+    const lspServers = !bare && toolsOn ? languageServers(config, plugins, cwd) : {};
+    lsp = Object.keys(lspServers).length ? new LspHub(cwd, lspServers) : undefined;
+    // Prompts on a schedule. Those that are to last are kept per project.
+    const scheduler = new Scheduler({ file: join(dirname(memoryDirFor(cwd)), 'scheduled.json') });
 
-  // Further instructions given on the command line.
-  const systemPrompt = textOrFile(values['system-prompt'], values['system-prompt-file'], '--system-prompt-file', start);
-  const appended = [values.system, textOrFile(values['append-system-prompt'], values['append-system-prompt-file'], '--append-system-prompt-file', start)].filter(Boolean).join('\n\n');
-  const directories = extraDirectories(values, settings, start);
-  if (memoryDir) directories.push(memoryDir);
-  // "Accept edits" changes files of the project without asking, never brain's own settings.
-  approver.limitEdits(() => [cwd, ...directories], [configDir()]);
-  const effort = asEffort(values.effort ?? settings.effortLevel);
-  if (values.effort && !effort && values.effort !== 'auto') throw new ConfigError(`Unknown effort "${values.effort}". Use none, minimal, low, medium, high, xhigh or max.`);
+    // Further instructions given on the command line.
+    const systemPrompt = textOrFile(values['system-prompt'], values['system-prompt-file'], '--system-prompt-file', start);
+    const appended = [values.system, textOrFile(values['append-system-prompt'], values['append-system-prompt-file'], '--append-system-prompt-file', start)].filter(Boolean).join('\n\n');
+    const directories = extraDirectories(values, settings, start);
+    if (memoryDir) directories.push(memoryDir);
+    // "Accept edits" changes files of the project without asking, never brain's own settings.
+    approver.limitEdits(() => [cwd, ...directories], [configDir()]);
+    const effort = asEffort(values.effort ?? settings.effortLevel);
+    if (values.effort && !effort && values.effort !== 'auto') throw new ConfigError(`Unknown effort "${values.effort}". Use none, minimal, low, medium, high, xhigh or max.`);
 
-  // The record of what happens: tool calls, approvals, file changes. Old days go as old conversations do.
-  const audit = settings.auditLog === false || app.env.BRAIN_AUDIT_LOG === '0' ? undefined : new AuditLog(() => ({ id: agent.sessionId, cwd: agent.cwd }));
-  removeOldAudit(settings.cleanupPeriodDays ?? 30);
-  if (audit) approver.onDecided = (request, denial, how, scope) => audit.record({ event: 'approval', kind: request.kind, subject: request.subject, allowed: denial === null, how, tool: scope?.tool });
+    // The record of what happens: tool calls, approvals, file changes. Old days go as old conversations do.
+    const audit = settings.auditLog === false || app.env.BRAIN_AUDIT_LOG === '0' ? undefined : new AuditLog(() => ({ id: agent.sessionId, cwd: agent.cwd }));
+    removeOldAudit(settings.cleanupPeriodDays ?? 30);
+    if (audit) approver.onDecided = (request, denial, how, scope) => audit.record({ event: 'approval', kind: request.kind, subject: request.subject, allowed: denial === null, how, tool: scope?.tool });
 
-  // The models for small, medium and large work; read at each request, so /config changes them at once.
-  const tiers = new ModelTiers(() => settings.models, profileFromConfig);
-  for (const problem of tiers.problems(profile)) term.log(pc.yellow(problem));
-  // What the session costs. The price list is needed only for models that are not local; it is fetched in the background, at most once a day.
-  const prices = new Prices(config.prices);
-  const listUrl = app.env.BRAIN_PRICE_LIST_URL || PRICE_LIST_URL;
-  const inUse = [profile, ...tiers.profiles(profile).map(([, one]) => one)];
-  if (listUrl !== 'off' && config.priceList !== false && inUse.some((one) => !isLocalAddress(one.baseURL))) {
-    void refreshPriceList(fetch, listUrl).then((fresh) => fresh && prices.forget());
+    // The models for small, medium and large work; read at each request, so /config changes them at once.
+    const tiers = new ModelTiers(() => settings.models, profileFromConfig);
+    for (const problem of tiers.problems(profile)) term.log(pc.yellow(problem));
+    // What the session costs. The price list is needed only for models that are not local; it is fetched in the background, at most once a day.
+    const prices = new Prices(config.prices);
+    const listUrl = app.env.BRAIN_PRICE_LIST_URL || PRICE_LIST_URL;
+    const inUse = [profile, ...tiers.profiles(profile).map(([, one]) => one)];
+    if (listUrl !== 'off' && config.priceList !== false && inUse.some((one) => !isLocalAddress(one.baseURL))) {
+      void refreshPriceList(fetch, listUrl).then((fresh) => fresh && prices.forget());
+    }
+
+    const ide = new IdeSession({
+      cwd,
+      approver,
+      refresh: () => term.refresh(),
+      addTools: (tools) => {
+        // The tools of the editor are there while it is connected: they join the tools from outside.
+        Object.assign(mcp.tools, tools);
+        agent.refreshTools();
+      },
+    });
+    const agent: Agent = new Agent(profile, {
+      term,
+      approver,
+      cwd,
+      maxSteps,
+      tools: toolsOn,
+      extraSystem: [appended, hub.instructions()].filter(Boolean).join('\n\n') || undefined,
+      systemPrompt,
+      search,
+      extraTools: mcp.tools,
+      hooks,
+      sandbox: sandbox.sandbox,
+      sandboxFor: sandbox.sandboxFor,
+      resume,
+      agents: subAgents.agents,
+      maxTaskDepth: config.subAgentDepth,
+      resources: hub,
+      skills,
+      noSkillCommands: Boolean(policy?.disableSkillShellExecution),
+      worktreeBase: config.worktree?.baseRef,
+      callMcp: (server, name, args) => hub.callTool(server, name, args),
+      effort,
+      thinking: settings.alwaysThinkingEnabled === true ? true : undefined,
+      style: looks.style?.name === 'default' ? undefined : looks.style,
+      language: settings.language,
+      attribution: settings.attribution ?? (settings.includeCoAuthoredBy === false ? { commit: '', pr: '' } : undefined),
+      standing,
+      // With --bare not even the instruction file of the folder is read.
+      instructions: bare ? () => [] : undefined,
+      directories,
+      checkpointing: settings.fileCheckpointingEnabled !== false,
+      persist: !values['no-session-persistence'],
+      mainAgent,
+      autoCompact: settings.autoCompactEnabled !== false,
+      verbose: settings.verbose === true || values.verbose === true,
+      fallbackModel: values['fallback-model'] ?? profile.fallbackModel,
+      tiers,
+      prices,
+      audit,
+      // Claude Code's switch for todo_write in place of the task tools is heard as well.
+      taskList: app.env.BRAIN_ENABLE_TASKS === '0' || app.env.CLAUDE_CODE_ENABLE_TASKS === '0' ? undefined : new TaskList(() => taskListDir(sharedListId(app.env) ?? agent.sessionId)),
+      lsp,
+      scheduler,
+      onlyTools: configuration.onlyTools,
+      withoutTools: configuration.withoutTools,
+      extraContext: () => ide.context(),
+      connectMcp: async (wanted) => {
+        const own = new McpHub({ cwd, approver, busy: (label) => term.startSpinner(label, true), env: app.env });
+        const chosen: Record<string, McpServer> = {};
+        for (const entry of wanted) {
+          if (typeof entry !== 'string') Object.assign(chosen, entry);
+          else if (mcp.servers[entry]) chosen[entry] = mcp.servers[entry];
+        }
+        return { tools: await own.connect(chosen), close: () => own.close() };
+      },
+      onEvent: headless ? (event) => headless.event(event, agent.sessionId) : undefined,
+    });
+    if (values['fork-session'] && resume) agent.branch();
+    // A session run as a sub-agent runs on its model or profile, unless --model names another.
+    if (mainAgent && !values.model) {
+      const named = mainAgent.model && !tierOf(mainAgent.model) ? mainAgent.model : undefined;
+      if (mainAgent.target) agent.setProfile({ ...mainAgent.target, ...(named ? { model: named } : {}) });
+      else if (mainAgent.model) agent.setProfile(agent.modelNamed(mainAgent.model).profile);
+    }
+    // The id the hooks for the worktree were told, or the one of --session-id.
+    const newId = opened?.sessionId ?? sessionId;
+    if (!resume && newId) agent.sessionId = newId;
+    if (values.name) agent.name = values.name;
+    if (headless) approver.onDenied = (request, why, scope) => headless.denied(request, why, scope);
+    // The hooks are told; nobody waits for them, and what goes wrong there changes nothing here.
+    const instructionsLoaded = (file: string, scope: string, reason: string) => void Promise.allSettled([agent.hook('InstructionsLoaded', { file_path: file, memory_type: scope, load_reason: reason })]);
+    for (const item of loadedFiles) instructionsLoaded(item.file, item.scope, item.reason);
+    // Files that apply later, in sub-folders or by their paths, are told to the hooks as they come.
+    memoryOptions.onLoaded = (item, reason) => instructionsLoaded(item.file, item.scope, reason);
+    // As in Claude Code, conversations older than 30 days are removed, unless the settings say otherwise (0 keeps them).
+    removeOldSessions(settings.cleanupPeriodDays ?? 30);
+
+    // An MCP tool that answers the questions for approval instead of the user.
+    if (values['permission-prompt-tool']) usePermissionPromptTool(approver, hub, values['permission-prompt-tool']);
+    if (values.ide || app.env.BRAIN_IDE_PORT) {
+      const said = await ide.connect();
+      if (!oneShot) term.log(pc.dim(`  ${said}`));
+    }
+
+    return {
+      agent,
+      approver,
+      term,
+      app,
+      values,
+      cwd,
+      profile,
+      policy,
+      hub,
+      lsp,
+      languageServers: Object.entries(lspServers).map(([name, server]) => ({ name, command: server.command })),
+      ide,
+      plugins,
+      skills,
+      claude: configuration.claude,
+      pluginLoading: configuration.pluginLoading,
+      styles: looks.styles,
+      style: looks.style,
+      standing,
+      scheduler,
+      settings,
+      settingSources: configuration.settingSources,
+      sandbox: sandbox.state,
+      hooks,
+      mainAgent,
+      subAgents: subAgents.agents,
+      problems: [...configuration.problems, ...subAgents.problems, ...looks.problems],
+      resume,
+      tree,
+      treeNamed: Boolean(values.worktree),
+      finish: async (reason) => {
+        await agent.endSession(reason);
+        agent.stopAllBackground();
+        ide.close();
+        // A language server that does not end cleanly is no reason to stop ending the session.
+        await Promise.allSettled([lsp?.close()]);
+        await hub.close();
+        term.close();
+      },
+    };
+  } catch (err) {
+    await Promise.allSettled([lsp?.close()]);
+    await hub.close();
+    throw err;
   }
-
-  const ide = new IdeSession({
-    cwd,
-    approver,
-    refresh: () => term.refresh(),
-    addTools: (tools) => {
-      // The tools of the editor are there while it is connected: they join the tools from outside.
-      Object.assign(mcp.tools, tools);
-      agent.refreshTools();
-    },
-  });
-  const agent: Agent = new Agent(profile, {
-    term,
-    approver,
-    cwd,
-    maxSteps,
-    tools: toolsOn,
-    extraSystem: [appended, hub.instructions()].filter(Boolean).join('\n\n') || undefined,
-    systemPrompt,
-    search,
-    extraTools: mcp.tools,
-    hooks,
-    sandbox: sandbox.sandbox,
-    sandboxFor: sandbox.sandboxFor,
-    resume,
-    agents: subAgents.agents,
-    maxTaskDepth: config.subAgentDepth,
-    resources: hub,
-    skills,
-    noSkillCommands: Boolean(policy?.disableSkillShellExecution),
-    worktreeBase: config.worktree?.baseRef,
-    callMcp: (server, name, args) => hub.callTool(server, name, args),
-    effort,
-    thinking: settings.alwaysThinkingEnabled === true ? true : undefined,
-    style: looks.style?.name === 'default' ? undefined : looks.style,
-    language: settings.language,
-    attribution: settings.attribution ?? (settings.includeCoAuthoredBy === false ? { commit: '', pr: '' } : undefined),
-    standing,
-    // With --bare not even the instruction file of the folder is read.
-    instructions: bare ? () => [] : undefined,
-    directories,
-    checkpointing: settings.fileCheckpointingEnabled !== false,
-    persist: !values['no-session-persistence'],
-    mainAgent,
-    autoCompact: settings.autoCompactEnabled !== false,
-    verbose: settings.verbose === true || values.verbose === true,
-    fallbackModel: values['fallback-model'] ?? profile.fallbackModel,
-    tiers,
-    prices,
-    audit,
-    // Claude Code's switch for todo_write in place of the task tools is heard as well.
-    taskList: app.env.BRAIN_ENABLE_TASKS === '0' || app.env.CLAUDE_CODE_ENABLE_TASKS === '0' ? undefined : new TaskList(() => taskListDir(sharedListId(app.env) ?? agent.sessionId)),
-    lsp,
-    scheduler,
-    onlyTools: configuration.onlyTools,
-    withoutTools: configuration.withoutTools,
-    extraContext: () => ide.context(),
-    connectMcp: async (wanted) => {
-      const own = new McpHub({ cwd, approver, busy: (label) => term.startSpinner(label, true), env: app.env });
-      const chosen: Record<string, McpServer> = {};
-      for (const entry of wanted) {
-        if (typeof entry !== 'string') Object.assign(chosen, entry);
-        else if (mcp.servers[entry]) chosen[entry] = mcp.servers[entry];
-      }
-      return { tools: await own.connect(chosen), close: () => own.close() };
-    },
-    onEvent: headless ? (event) => headless.event(event, agent.sessionId) : undefined,
-  });
-  if (values['fork-session'] && resume) agent.branch();
-  // A session run as a sub-agent runs on its model or profile, unless --model names another.
-  if (mainAgent && !values.model) {
-    const named = mainAgent.model && !tierOf(mainAgent.model) ? mainAgent.model : undefined;
-    if (mainAgent.target) agent.setProfile({ ...mainAgent.target, ...(named ? { model: named } : {}) });
-    else if (mainAgent.model) agent.setProfile(agent.modelNamed(mainAgent.model).profile);
-  }
-  // The id the hooks for the worktree were told, or the one of --session-id.
-  const newId = opened?.sessionId ?? sessionId;
-  if (!resume && newId) agent.sessionId = newId;
-  if (values.name) agent.name = values.name;
-  if (headless) approver.onDenied = (request, why, scope) => headless.denied(request, why, scope);
-  // The hooks are told; nobody waits for them, and what goes wrong there changes nothing here.
-  const instructionsLoaded = (file: string, scope: string, reason: string) => void Promise.allSettled([agent.hook('InstructionsLoaded', { file_path: file, memory_type: scope, load_reason: reason })]);
-  for (const item of loadedFiles) instructionsLoaded(item.file, item.scope, item.reason);
-  // Files that apply later, in sub-folders or by their paths, are told to the hooks as they come.
-  memoryOptions.onLoaded = (item, reason) => instructionsLoaded(item.file, item.scope, reason);
-  // As in Claude Code, conversations older than 30 days are removed, unless the settings say otherwise (0 keeps them).
-  removeOldSessions(settings.cleanupPeriodDays ?? 30);
-
-  // An MCP tool that answers the questions for approval instead of the user.
-  if (values['permission-prompt-tool']) usePermissionPromptTool(approver, hub, values['permission-prompt-tool']);
-  if (values.ide || app.env.BRAIN_IDE_PORT) {
-    const said = await ide.connect();
-    if (!oneShot) term.log(pc.dim(`  ${said}`));
-  }
-
-  return {
-    agent,
-    approver,
-    term,
-    app,
-    values,
-    cwd,
-    profile,
-    policy,
-    hub,
-    lsp,
-    languageServers: Object.entries(lspServers).map(([name, server]) => ({ name, command: server.command })),
-    ide,
-    plugins,
-    skills,
-    claude: configuration.claude,
-    styles: looks.styles,
-    style: looks.style,
-    standing,
-    scheduler,
-    settings,
-    settingSources: configuration.settingSources,
-    sandbox: sandbox.state,
-    hooks,
-    mainAgent,
-    subAgents: subAgents.agents,
-    problems: [...configuration.problems, ...subAgents.problems, ...looks.problems],
-    resume,
-    tree,
-    treeNamed: Boolean(values.worktree),
-    finish: async (reason) => {
-      await agent.endSession(reason);
-      agent.stopAllBackground();
-      ide.close();
-      // A language server that does not end cleanly is no reason to stop ending the session.
-      await Promise.allSettled([lsp?.close()]);
-      await hub.close();
-      term.close();
-    },
-  };
 }

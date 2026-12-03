@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fromClaudeSettings, type ClaudeFolders } from './claude-files.js';
 import { configDir } from './config.js';
 import { mergeHooks, normalizeHooks, type HookConfig } from './hooks.js';
+import { isPluginId } from './plugin-common.js';
 import { rules } from './policy.js';
 import type { AgentDefinition } from './agents.js';
 import type { Skill } from './skills.js';
@@ -68,6 +69,9 @@ function readOne(file: string, claude: boolean): { text: string; hooks: HookConf
   const settings: Record<string, unknown> = isRecord(taken) ? taken : {};
   const permissions = isRecord(settings.permissions) ? settings.permissions : {};
   const acting: string[] = ACTING_KEYS.filter((key) => settings[key] !== undefined);
+  // A plugin switched on brings hooks, servers and programs of its own (switching one off only narrows things down).
+  const plugins = isRecord(settings.enabledPlugins) ? settings.enabledPlugins : {};
+  acting.push(...Object.keys(plugins).filter((id) => plugins[id] === true && isPluginId(id)).map((id) => `enabledPlugins ${id}`));
   if (settings.disableAllHooks === true) acting.push('disableAllHooks');
   if (settings.auditLog === false) acting.push('auditLog');
   // A mode that asks less, and further folders to read without asking, act on their own as well.

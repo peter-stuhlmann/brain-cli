@@ -51,6 +51,9 @@ type Run = (input: unknown, options: CallOptions) => unknown;
 /** How often the same call with the same result may come in a row before the model is told to stop. */
 const MAX_REPEATS = 3;
 
+/** What a call stopped before it ran comes to. */
+const STOPPED_BEFORE = 'The turn was stopped before this call ran.';
+
 /** A model that is stuck repeats itself. */
 export class RepeatedCallError extends AgentError {
   constructor() {
@@ -95,7 +98,7 @@ export function wrapTools(tools: ToolSet, display: CallDisplay, options: WrapOpt
       // A stopped turn gives its turn back at once, even if a call takes its time to end.
       call.abortSignal?.addEventListener('abort', release, { once: true });
       try {
-        if (call.abortSignal?.aborted) throw new AgentError('The turn was stopped before this call ran.');
+        if (call.abortSignal?.aborted) throw new AgentError(STOPPED_BEFORE);
         return await guarded(input, call);
       } finally {
         call.abortSignal?.removeEventListener('abort', release);
@@ -115,22 +118,29 @@ async function runGuarded(
   call: CallOptions,
   { display, options, host, repeats }: { display: CallDisplay; options: WrapOptions; host: ToolWrapHost; repeats: RepeatWatch },
 ): Promise<unknown> {
+  // A call that is still running when the turn is stopped ends later. By then the turn is
+  // over, so nothing more is drawn for it.
+  const stopped = () => call.abortSignal?.aborted === true;
+  /** A call stopped before it ran does not run: it may be stopped while it waits for its turn, or while the hooks look at it. */
+  const mayGoOn = () => {
+    if (stopped()) throw new AgentError(STOPPED_BEFORE);
+  };
   if (options.gate) {
     await options.gate.wait(call.toolCallId); // the text before the call has been printed
     options.gate.announced.add(call.toolCallId);
+    mayGoOn();
   }
   display.call(name, input);
   const began = Date.now();
   /** Why the call failed, for the audit record; undefined while it has not. */
   let failure: string | undefined;
   const signature = `${name} ${JSON.stringify(input)}`;
-  // A call that is still running when the turn is stopped ends later. By then the turn is
-  // over, so nothing more is drawn for it.
-  const stopped = () => call.abortSignal?.aborted === true;
   try {
     repeats.check(name, signature);
     const event = { tool_name: name, tool_use_id: call.toolCallId, ...options.agent };
     const before = await host.hook('PreToolUse', { ...event, tool_input: input }, call.abortSignal, options.hooks);
+    // A hook ended by the stop has not said its piece: the call does not go ahead without it.
+    mayGoOn();
     if (before.halt) host.halt(before.halt);
     if (before.blocked) throw new AgentError(`A hook of the user blocked this call: ${before.reason}`);
     // A hook may hand the tool other input than the model gave, and decide whether the user is asked.
@@ -140,7 +150,7 @@ async function runGuarded(
     const started = Date.now();
     let output: unknown;
     try {
-      output = await callScope.run({ tool: name, input, decision, toolUseId: call.toolCallId }, () => run(input, { ...call, showImage: options.images, asker: options.asker?.() }));
+      output = await callScope.run({ tool: name, input, decision, toolUseId: call.toolCallId, signal: call.abortSignal }, () => run(input, { ...call, showImage: options.images, asker: options.asker?.() }));
     } catch (err) {
       if (!stopped()) {
         const failed = await host.hook('PostToolUseFailure', { ...event, tool_input: input, error: errorText(err), duration_ms: Date.now() - started }, call.abortSignal, options.hooks);

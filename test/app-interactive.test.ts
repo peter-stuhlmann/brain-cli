@@ -157,11 +157,14 @@ describe('the banner', () => {
 
 describe('the questions at the start', () => {
   it('a project that wants its hooks to run: yes is remembered', async () => {
-    ws.write('.brain/settings.json', JSON.stringify({ hooks: { UserPromptSubmit: [{ matcher: '*', command: 'echo project-hook' }, { matcher: 'x', command: 'echo matched' }] } }));
+    // A command longer than the terminal is wide is shown in full, its end too.
+    const long = `echo matched ${'y'.repeat(200)} && echo the-end`;
+    ws.write('.brain/settings.json', JSON.stringify({ hooks: { UserPromptSubmit: [{ matcher: '*', command: 'echo project-hook' }, { matcher: 'x', command: long }] } }));
     ws.model.script = [{ text: 'Answered with the hook.' }];
     const run = start([]);
     await run.tty.waitFor('Run them? Only agree if you trust this project.');
     expect(await run.tty.screen()).toContain('This folder defines hooks in .brain/settings.json');
+    expect((await run.tty.screen()).replace(/\s+/g, '')).toContain(long.replace(/\s+/g, ''));
     await run.tty.press('y');
     await ready(run);
     await run.tty.type('hi');
@@ -226,6 +229,31 @@ describe('the questions at the start', () => {
     await changed.tty.press('n');
     expect(await ready(changed)).not.toMatch(/MCP\s+other/);
     await changed.exit();
+  });
+
+  it('the servers of .mcp.json: what they are given is shown in full, with the environment variables of the user they get', async () => {
+    const long = `--option-${'x'.repeat(300)}-end`;
+    ws.write(
+      '.mcp.json',
+      JSON.stringify({
+        mcpServers: {
+          local: { command: 'npx', args: ['-y', 'some-server', long], env: { NODE_OPTIONS: '--require ./x.js', TOKEN: 'env:BRAIN_TEST_TOKEN' } },
+          remote: { url: 'https://mcp.example.dev/${BRAIN_TEST_PATH}', headers: { 'X-K': '${BRAIN_TEST_KEY}' } },
+        },
+      }),
+    );
+    const run = start([]);
+    await run.tty.waitFor('Start them? Only agree if you trust this project.');
+    const screen = (await run.tty.screen()).replace(/\s+/g, '');
+    // Long lines wrap rather than being cut, so nothing at their end is hidden.
+    expect(screen).toContain(`npx-ysome-server${long}`);
+    expect(screen).toContain('environment:NODE_OPTIONS=--require./x.jsTOKEN=env:BRAIN_TEST_TOKEN');
+    expect(screen).toContain('headers:X-K:${BRAIN_TEST_KEY}');
+    expect(screen).toContain('getsyourenvironmentvariablesBRAIN_TEST_TOKEN');
+    expect(screen).toContain('getsyourenvironmentvariablesBRAIN_TEST_PATH,BRAIN_TEST_KEY');
+    await run.tty.press('n');
+    await ready(run);
+    await run.exit();
   });
 
   it('files outside the project that the instructions import: asked, and remembered', async () => {

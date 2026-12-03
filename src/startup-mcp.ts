@@ -2,11 +2,10 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Approver } from './approval.js';
 import { ConfigError, type McpServer } from './config.js';
-import { describeTarget, isProjectTrusted, readProjectServers, trustProject, type ConfiguredServer, type McpHub } from './mcp.js';
+import { describeTarget, isProjectTrusted, readProjectServers, trustProject, variablesOf, type ConfiguredServer, type McpHub } from './mcp.js';
 import { pluginServers, type Plugin } from './plugins.js';
 import { serverRefusal, type Policy } from './policy.js';
 import { askToAgree } from './startup-settings.js';
-import { truncate } from './text.js';
 import { pc, theme, type Terminal } from './ui.js';
 import { isRecord } from './values.js';
 import { messageOf } from './error-text.js';
@@ -57,7 +56,21 @@ export interface ServerChoice {
   term: Terminal;
   /** Whether the project's `.mcp.json` counts at all (not in safe mode). */
   project: boolean;
-  columns: number;
+}
+
+/**
+ * A server of the project as the user is asked about it: what it starts or reaches, and what it is
+ * given, in full. A cut line could hide the part that matters, so long lines are left to wrap.
+ */
+function describeForAgreement(name: string, server: McpServer): string[] {
+  const lines = [`  ${theme.tool(name)}  ${pc.dim(describeTarget(server))}`];
+  const env = Object.entries(server.env ?? {}).map(([key, value]) => `${key}=${value}`);
+  if (env.length) lines.push(`      ${pc.dim('environment:')} ${env.join('  ')}`);
+  const headers = Object.entries(server.headers ?? {}).map(([key, value]) => `${key}: ${value}`);
+  if (headers.length) lines.push(`      ${pc.dim('headers:')} ${headers.join('  ')}`);
+  const variables = variablesOf(server);
+  if (variables.length) lines.push(`      ${pc.yellow(`gets your environment variables ${variables.join(', ')}`)}`);
+  return lines;
 }
 
 /**
@@ -65,16 +78,15 @@ export interface ServerChoice {
  * `.mcp.json` if the user agreed to that file (project servers run programs the project
  * chose), and those an administrator set up. What the administrator does not allow is left out.
  */
-export async function serversToStart({ user, plugins, policy, cwd, term, project, columns }: ServerChoice): Promise<Servers> {
+export async function serversToStart({ user, plugins, policy, cwd, term, project }: ServerChoice): Promise<Servers> {
   const servers: Servers = {};
   const fromProject = project ? readProjectServers(cwd) : undefined;
   if (fromProject) {
     let trusted = isProjectTrusted(cwd, fromProject.hash);
     if (!trusted && term.interactive) {
-      const room = Math.max(20, columns - 6);
       const explain = [
         `This folder has a ${pc.bold('.mcp.json')} that wants to start MCP servers:`,
-        ...Object.entries(fromProject.servers).map(([name, server]) => `  ${theme.tool(name)}  ${pc.dim(truncate(describeTarget(server), room - name.length))}`),
+        ...Object.entries(fromProject.servers).flatMap(([name, server]) => describeForAgreement(name, server)),
       ];
       trusted = await askToAgree(term, explain, 'Start them? Only agree if you trust this project.', 'Yes, and remember it for this file');
       if (trusted) trustProject(cwd, fromProject.hash);

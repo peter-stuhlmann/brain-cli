@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -41,6 +41,9 @@ import { git, hasGit, inMarket, json, kitFiles, leftovers, market, pluginsHome, 
 
 // What the tests are made of (files, archives, a web server on this computer, a terminal) is in support/int-plugins-kit.ts.
 useSandbox();
+
+/** The project, where the user agreed to what it does on its own: there it may switch plugins on. */
+const agreed = () => ({ cwd: project, agreed: true });
 
 // ---------------------------------------------------------------------------------------------
 
@@ -420,8 +423,10 @@ describe('for whom a plugin is installed', () => {
     expect(listInstalled(project)).toMatchObject([{ id: 'kit@team', enabled: false, active: true, decidedBy: 'project' }]);
     expect(loadPlugins().plugins).toEqual([]);
     expect(loadPlugins([], join(workDir, 'elsewhere')).plugins).toEqual([]);
-    expect(loadPlugins([], project).plugins).toMatchObject([{ name: 'kit', id: 'kit@team', root: join(pluginsHome(), 'cache', 'team', 'kit') }]);
-    expect(loadPlugins([], { cwd: project }).plugins).toHaveLength(1);
+    expect(loadPlugins([], agreed()).plugins).toMatchObject([{ name: 'kit', id: 'kit@team', root: join(pluginsHome(), 'cache', 'team', 'kit') }]);
+    // Before the user agreed to the project, what it switches on stays off: its hooks and programs would act on their own.
+    expect(loadPlugins([], project).plugins).toEqual([]);
+    expect(loadPlugins([], { cwd: project, agreed: false }).problems).toEqual([]);
     const listed = await run(['list']);
     expect(listed.text).toContain('kit@team 1.0.0 (on in this project)');
     expect(listed.text).toContain(`installed for: ${project} (everybody there)`);
@@ -442,7 +447,7 @@ describe('for whom a plugin is installed', () => {
     expect(json(localSettings())).toEqual({ enabledPlugins: { 'kit@team': true } });
     expect(existsSync(projectSettings())).toBe(false);
     expect(listInstalled()).toMatchObject([{ enabled: false, installs: [{ scope: 'local', project }] }]);
-    expect(loadPlugins([], project).plugins).toHaveLength(1);
+    expect(loadPlugins([], agreed()).plugins).toHaveLength(1);
     expect(loadPlugins().plugins).toEqual([]);
   });
 
@@ -450,16 +455,16 @@ describe('for whom a plugin is installed', () => {
     await team();
     await installPlugin('kit@team');
     const names = (loaded: ReturnType<typeof loadPlugins>) => loaded.plugins.map((plugin) => plugin.name);
-    expect(names(loadPlugins([], project))).toEqual(['kit']);
+    expect(names(loadPlugins([], agreed()))).toEqual(['kit']);
 
     put(projectSettings(), JSON.stringify({ enabledPlugins: { 'kit@team': false } }));
-    const off = loadPlugins([], project);
+    const off = loadPlugins([], agreed());
     expect(names(off)).toEqual([]);
     expect(off.notes).toEqual(['This project switches the plugin "kit@team" off (.brain/settings.json).']);
     expect(names(loadPlugins())).toEqual(['kit']);
 
     put(localSettings(), JSON.stringify({ enabledPlugins: { 'kit@team': true } }));
-    expect(names(loadPlugins([], project))).toEqual(['kit']);
+    expect(names(loadPlugins([], agreed()))).toEqual(['kit']);
     expect(listInstalled(project)).toMatchObject([{ active: true, decidedBy: 'local' }]);
 
     // The other way round: off for the user, on in the project.
@@ -467,18 +472,30 @@ describe('for whom a plugin is installed', () => {
     put(localSettings(), '{}');
     put(projectSettings(), JSON.stringify({ enabledPlugins: { 'kit@team': true } }));
     expect(names(loadPlugins())).toEqual([]);
-    expect(names(loadPlugins([], project))).toEqual(['kit']);
+    expect(names(loadPlugins([], agreed()))).toEqual(['kit']);
     put(localSettings(), JSON.stringify({ enabledPlugins: { 'kit@team': false } }));
-    expect(names(loadPlugins([], project))).toEqual([]);
+    expect(names(loadPlugins([], agreed()))).toEqual([]);
 
-    // Settings that were read elsewhere and laid over each other can be given in place of the project folder.
-    expect(names(loadPlugins([], { enabledPlugins: { 'kit@team': true } }))).toEqual(['kit']);
+    // Switching off holds before the user agreed to the project, too; switching on only after.
     switchPlugin('kit', true);
-    expect(names(loadPlugins([], { cwd: project, enabledPlugins: { 'kit@team': false } }))).toEqual([]);
+    put(localSettings(), '{}');
+    put(projectSettings(), JSON.stringify({ enabledPlugins: { 'kit@team': false } }));
+    expect(names(loadPlugins([], project))).toEqual([]);
+    switchPlugin('kit', false);
+    put(projectSettings(), JSON.stringify({ enabledPlugins: { 'kit@team': true } }));
+    expect(names(loadPlugins([], project))).toEqual([]);
+    expect(names(loadPlugins([], agreed()))).toEqual(['kit']);
+    // Only the settings files that count have a say (--setting-sources): the user's own file there wins only where it counts.
+    put(localSettings(), JSON.stringify({ enabledPlugins: { 'kit@team': false } }));
+    expect(names(loadPlugins([], { ...agreed(), scopes: ['project'] }))).toEqual(['kit']);
+    expect(names(loadPlugins([], { ...agreed(), scopes: ['local'] }))).toEqual([]);
+    expect(names(loadPlugins([], { ...agreed(), scopes: [] }))).toEqual([]);
+    switchPlugin('kit', true);
+    expect(names(loadPlugins([], { ...agreed(), scopes: [] }))).toEqual(['kit']);
     // A settings file that cannot be read says nothing.
     put(projectSettings(), '{ not json');
     put(localSettings(), '[]');
-    expect(names(loadPlugins([], project))).toEqual(['kit']);
+    expect(names(loadPlugins([], agreed()))).toEqual(['kit']);
   });
 
   it('who else works on the project is told what to install, and gets the marketplace from the project', async () => {
@@ -490,7 +507,7 @@ describe('for whom a plugin is installed', () => {
     const committed = { enabledPlugins: { 'kit@house': true, 'old@house': false }, extraKnownMarketplaces: { house: { source: { source: 'directory', path: './tools/market' } } } };
     put(projectSettings(), JSON.stringify(committed));
 
-    const before = loadPlugins([], project);
+    const before = loadPlugins([], agreed());
     expect(before.plugins).toEqual([]);
     expect(before.missing).toEqual([{ id: 'kit@house', scope: 'project', marketplace: marketRoot }]);
     expect(before.problems).toEqual(['This project uses the plugin "kit@house", which is not installed here. Install it with: brain plugin install kit@house --scope project']);
@@ -500,7 +517,7 @@ describe('for whom a plugin is installed', () => {
     expect(installed.text).toContain(`Added the marketplace "house" from ${marketRoot}.`);
     expect(installed.text).toContain('Installed the plugin "kit@house" 1.0.0 for this project');
     expect(json(projectSettings())).toEqual(committed);
-    const after = loadPlugins([], project);
+    const after = loadPlugins([], agreed());
     expect(after.plugins.map((plugin) => plugin.id)).toEqual(['kit@house']);
     expect(after.missing).toEqual([]);
     expect(after.problems).toEqual([]);
@@ -557,7 +574,7 @@ describe('for whom a plugin is installed', () => {
     await installPlugin('kit@team', { scope: 'project', cwd: project });
     await installPlugin('kit@team', { scope: 'local', cwd: join(workDir, 'second') });
     const files = join(pluginsHome(), 'cache', 'team', 'kit');
-    put(join(pluginsHome(), 'data', 'kit', 'state.json'), '{}');
+    put(join(pluginsHome(), 'data', 'kit@team', 'state.json'), '{}');
 
     // Not for the user: the default scope has nothing to remove, and says where the plugin is.
     const wrong = await run(['uninstall', 'kit']);
@@ -570,12 +587,26 @@ describe('for whom a plugin is installed', () => {
     uninstallPlugin('kit', { scope: 'local', cwd: join(workDir, 'second'), keepData: true });
     expect(existsSync(files)).toBe(false);
     expect(listInstalled()).toEqual([]);
-    expect(existsSync(join(pluginsHome(), 'data', 'kit', 'state.json'))).toBe(true);
+    expect(existsSync(join(pluginsHome(), 'data', 'kit@team', 'state.json'))).toBe(true);
 
     // Without --keep-data what the plugin stored goes with it.
     await installPlugin('kit@team');
     uninstallPlugin('kit');
-    expect(existsSync(join(pluginsHome(), 'data', 'kit'))).toBe(false);
+    expect(existsSync(join(pluginsHome(), 'data', 'kit@team'))).toBe(false);
+  });
+
+  it('plugins of the same name from two marketplaces keep their data apart', async () => {
+    await team();
+    await market('other', [{ name: 'kit', source: './plugins/kit' }], inMarket('kit', kitFiles()), join(workDir, 'other'));
+    const ours = await installPlugin('kit@team');
+    const theirs = await installPlugin('kit@other');
+    const dataOf = (plugin: { id: string; root: string }) => String(pluginEnv({ ...plugin, name: 'kit' }, project).CLAUDE_PLUGIN_DATA);
+    expect(dataOf(ours)).toBe(join(pluginsHome(), 'data', 'kit@team'));
+    expect(dataOf(theirs)).toBe(join(pluginsHome(), 'data', 'kit@other'));
+    put(join(dataOf(ours), 'state.json'), '{}');
+    // Removing the other one leaves what this one stored alone.
+    uninstallPlugin('kit@other');
+    expect(existsSync(join(dataOf(ours), 'state.json'))).toBe(true);
   });
 
   it('a settings file that cannot be read is left alone, and nothing is installed', async () => {
@@ -776,10 +807,10 @@ describe('the parts of a plugin', () => {
       'bundle.mcpb': 'a bundle brain does not unpack',
     });
     const plugin = { name: 'hooky', root };
-    expect(pluginHooks(plugin, project)).toEqual({
+    expect(pluginHooks(plugin, project, 'linux')).toEqual({
       // The same hook named in two places runs once.
-      PreToolUse: [{ matcher: toolPattern('Bash'), command: `node "${root}/guard.js"`, timeout: undefined }],
-      PostToolUse: [{ matcher: toolPattern('Write|Edit'), command: `node "${root}/format.js"`, timeout: undefined }],
+      PreToolUse: [{ matcher: toolPattern('Bash'), command: 'node "${CLAUDE_PLUGIN_ROOT}/guard.js"', timeout: undefined }],
+      PostToolUse: [{ matcher: toolPattern('Write|Edit'), command: 'node "${CLAUDE_PLUGIN_ROOT}/format.js"', timeout: undefined }],
       Stop: [{ matcher: undefined, command: 'echo stopping', timeout: undefined }],
     });
     expect(pluginServers(plugin, project)).toEqual({
@@ -1089,7 +1120,7 @@ describe('plugins that need other plugins', () => {
     const settings = json(join(project, '.brain', 'settings.json'));
     expect(settings.enabledPlugins).toEqual({ 'b@team': true, 'c@other': true, 'a@team': true });
     expect(Object.keys(settings.extraKnownMarketplaces)).toEqual(['team', 'other']);
-    expect(loadPlugins([], project).plugins.map((plugin) => plugin.name)).toEqual(['a', 'b', 'c']);
+    expect(loadPlugins([], agreed()).plugins.map((plugin) => plugin.name)).toEqual(['a', 'b', 'c']);
     expect(loadPlugins().plugins).toEqual([]);
   });
 
@@ -1162,7 +1193,7 @@ describe('plugins that need other plugins', () => {
     await installPlugin('top@team');
     // In this project somebody switched "b" off: "a" cannot work there, and so neither can "top".
     put(join(project, '.brain', 'settings.local.json'), JSON.stringify({ enabledPlugins: { 'b@team': false } }));
-    const loaded = loadPlugins([], project);
+    const loaded = loadPlugins([], agreed());
     expect(loaded.plugins).toEqual([]);
     expect(loaded.problems).toEqual([
       'Plugin a@team is not loaded: it needs the plugin "b", which is switched off. Switch it on with: brain plugin enable b@team',
@@ -1557,7 +1588,7 @@ describe('what a marketplace, a manifest or a project says is not trusted', () =
     expect(leftovers()).toEqual([]);
     // A project that switches on something that cannot be a plugin is not echoed back as a command to run.
     put(join(project, '.brain', 'settings.json'), JSON.stringify({ enabledPlugins: { '../../x@team': true, 'a b; rm -rf ~@team': true, 'fine@team': true } }));
-    expect(loadPlugins([], project).missing.map((plugin) => plugin.id)).toEqual(['fine@team']);
+    expect(loadPlugins([], agreed()).missing.map((plugin) => plugin.id)).toEqual(['fine@team']);
   });
 
   it('a marketplace cannot take the place of one that was added from elsewhere', async () => {
@@ -1655,15 +1686,24 @@ describe('what a marketplace, a manifest or a project says is not trusted', () =
     expect(listInstalled().map((plugin) => plugin.id)).toEqual(['kit@one', 'kit@two', 'solo']);
   });
 
-  it.runIf(process.platform !== 'win32')('a link in a fetched plugin does not lead what brain writes out of it', async () => {
+  it('a link in a fetched plugin does not lead what brain writes out of it, and may not lead out of its marketplace', async () => {
+    const root = await market('team', [{ name: 'linked', source: './plugins/linked', description: 'Has a link' }], inMarket('linked', kitFiles('linked')));
+    // Within the marketplace: the copy gets what the link leads to, and brain writes into the copy only.
+    const shared = join(root, 'shared');
+    mkdirSync(shared);
+    const link = join(root, 'plugins', 'linked', '.brain-plugin');
+    symlinkSync(shared, link, 'junction');
+    const installed = await installPlugin('linked@team');
+    expect(readdirSync(shared)).toEqual([]);
+    expect(json(join(installed.root, '.brain-plugin', 'marketplace-entry.json'))).toMatchObject({ name: 'linked', description: 'Has a link' });
+
+    // Out of it: nothing is installed, and nothing is written there.
     const outside = join(workDir, 'outside');
     mkdirSync(outside);
-    const root = await market('team', [{ name: 'linked', source: './plugins/linked', description: 'Has a link' }], inMarket('linked', kitFiles('linked')));
-    const { symlinkSync } = await import('node:fs');
-    symlinkSync(outside, join(root, 'plugins', 'linked', '.brain-plugin'), 'dir');
-    const installed = await installPlugin('linked@team');
+    rmSync(link);
+    symlinkSync(outside, link, 'junction');
+    await expect(installPlugin('linked@team')).rejects.toThrow(`has a link that leads out of where it came from, or nowhere: ${link}.`);
     expect(readdirSync(outside)).toEqual([]);
-    expect(json(join(installed.root, '.brain-plugin', 'marketplace-entry.json'))).toMatchObject({ name: 'linked', description: 'Has a link' });
   });
 });
 
@@ -1685,7 +1725,7 @@ describe('brain plugin, the other commands', () => {
     const [extra, after] = listInstalled(project);
     expect(extra).toMatchObject({ id: 'extra@team', enabled: false, active: true, auto: true, installs: [{ scope: 'project', project }] });
     expect(json(join(project, '.brain', 'settings.json')).enabledPlugins).toEqual({ 'kit@team': true, 'extra@team': true });
-    expect(loadPlugins([], project).plugins.map((plugin) => plugin.name)).toEqual(['extra', 'kit']);
+    expect(loadPlugins([], agreed()).plugins.map((plugin) => plugin.name)).toEqual(['extra', 'kit']);
     expect(loadPlugins().plugins).toEqual([]);
     expect(after).toMatchObject({ id: 'kit@team', version: '1.1.0', enabled: false, active: true, installs: [{ scope: 'project', project }] });
     expect(pluginOptions(after!)[0]).toMatchObject({ key: 'tone', value: 'warm', answered: true });

@@ -1,5 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -317,6 +317,14 @@ describe('running commands', () => {
     const stopped = await running;
     expect(stopped.timedOut).toBe(false);
     expect(stopped.code).not.toBe(0);
+    // Stopped before it started: it does not wait out its time, and does not get to write anything.
+    const marker = join(dir, 'ran.txt');
+    const began = Date.now();
+    const late = await runShell('', dir, 30_000, AbortSignal.abort(), direct(`setTimeout(() => require('fs').writeFileSync(${JSON.stringify(marker)}, 'x'), 1500); setTimeout(() => {}, 30000)`));
+    expect(Date.now() - began).toBeLessThan(10_000);
+    expect(late.timedOut).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    expect(existsSync(marker)).toBe(false);
   });
 
   it('says when a program cannot be started', async () => {
@@ -351,6 +359,17 @@ describe('running commands', () => {
   it('wraps the command, e.g. for a sandbox', async () => {
     const result = await runShell('ignored', dir, 30_000, undefined, { wrap: () => ({ file: node, args: ['-e', "process.stdout.write('wrapped')"] }) });
     expect(result.stdout).toBe('wrapped');
+  });
+
+  it('takes down what the wrapper set up once the command ended, also one that could not start', async () => {
+    const released: string[] = [];
+    const wrapped = (file: string, name: string) => () => ({ file, args: ['-e', ''], release: () => released.push(name) });
+    expect((await runShell('ignored', dir, 30_000, undefined, { wrap: wrapped(node, 'ran') })).code).toBe(0);
+    expect(released).toEqual(['ran']);
+    expect((await runShell('ignored', dir, 30_000, undefined, { wrap: wrapped('no-such-program-brain-test', 'failed') })).code).toBeNull();
+    // "close" comes after the error of a start that failed; give it its turn.
+    await new Promise((done) => setTimeout(done, 50));
+    expect(released).toEqual(['ran', 'failed']);
   });
 });
 

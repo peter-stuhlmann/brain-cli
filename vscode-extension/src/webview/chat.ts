@@ -36,6 +36,10 @@ const MENTION = /(^|\s)@[^\s@"]*$/;
 const SKILL = /^\/\S*$/;
 /** The start of an image as a data address. */
 const DATA_URL = /^data:[^;]+;base64,/;
+/** A question that comes this soon after a key pressed in the box does not take the keyboard. */
+const TYPING_MS = 1500;
+/** A streaming answer is drawn again at most this often: drawing it after every piece costs more the longer it gets. */
+const RENDER_EVERY_MS = 50;
 
 /** What the session offers, as brain says it (`brain_status`); until it has said, images are taken and nothing else is offered. */
 interface Status {
@@ -89,6 +93,8 @@ export class Chat {
   private modesAsked = 0;
   /** The block that streams now, and its text so far. */
   private streaming: { kind: BlockKind; block: Block; text: string } | undefined;
+  /** Set while pieces wait to be drawn. */
+  private drawTimer: ReturnType<typeof setTimeout> | undefined;
   /** The blocks that streamed for the message still to come, by kind and in order: the whole message replaces them. */
   private streamed: Record<BlockKind, Block[]> = { text: [], thinking: [] };
   /** The questions brain waits for, by id. */
@@ -103,6 +109,8 @@ export class Chat {
   private findTimer: ReturnType<typeof setTimeout> | undefined;
   /** False once the user scrolled up: new output does not pull the view down then. */
   private following = true;
+  /** When a key was last pressed in the box. */
+  private typedAt = 0;
 
   constructor(
     private readonly doc: Document,
@@ -194,10 +202,15 @@ export class Chat {
   receive(message: ToView): void {
     switch (message.type) {
       case 'started':
-        // The brain before is gone, and with it the answers to what it was asked.
+        // The brain before is gone, and with it the answers to what it was asked; its
+        // "Start again" would end the one that runs now.
         this.modesAsked = 0;
+        for (const restart of this.log.querySelectorAll<HTMLButtonElement>('button.restart')) restart.disabled = true;
         if (!message.keep) this.restart();
         return;
+      case 'busy':
+        this.pending = message.count;
+        return this.update();
       case 'line':
         return this.line(message.line);
       case 'exited':
@@ -240,7 +253,7 @@ export class Chat {
     this.update();
     const note = this.note(code === 0 ? 'brain has ended.' : `brain stopped${problem ? ':' : '.'}`, code === 0 ? 'info' : 'error');
     if (problem && code !== 0) note.append(this.make('pre', '', problem));
-    note.append(this.button('link', 'Start again', 'Start brain again, with this conversation', () => this.host.postMessage({ type: 'restart' })));
+    note.append(this.button('link restart', 'Start again', 'Start brain again, with this conversation', () => this.host.postMessage({ type: 'restart' })));
   }
 
   private controlled(subtype: ControlSubtype, ok: boolean, value: Line, error: string | undefined): void {
@@ -453,25 +466,37 @@ export class Chat {
     this.scroll();
   }
 
-  /** A piece of an answer as it arrives. */
+  /** A piece of an answer as it arrives; it is drawn with the pieces that follow it soon. */
   private stream(kind: BlockKind, piece: string): void {
     if (this.streaming?.kind !== kind) {
+      // The block before is complete as far as it streamed.
+      this.drawStream();
       const block = this.newBlock(kind);
       this.streaming = { kind, block, text: '' };
       this.streamed[kind].push(block);
     }
     this.streaming.text += piece;
-    this.render(kind, this.streaming.block, this.streaming.text);
+    this.drawTimer ??= setTimeout(() => this.drawStream(), RENDER_EVERY_MS);
+  }
+
+  /** Draws what streamed so far of the block that streams now. */
+  private drawStream(): void {
+    clearTimeout(this.drawTimer);
+    this.drawTimer = undefined;
+    if (this.streaming) this.render(this.streaming.kind, this.streaming.block, this.streaming.text);
   }
 
   /** A whole block: it replaces what streamed of it, the first block of its kind that streamed. */
   private settle(kind: BlockKind, content: string): void {
     const block = this.streamed[kind].shift() ?? this.newBlock(kind);
+    this.drawStream();
     this.streaming = undefined;
     this.render(kind, block, content);
   }
 
+  /** No more pieces come for what streams: it stays as far as it came, as after a stop. */
   private endStream(): void {
+    this.drawStream();
     this.streaming = undefined;
     this.streamed = { text: [], thinking: [] };
   }
@@ -482,8 +507,10 @@ export class Chat {
   }
 
   private result(line: Line): void {
-    // Esc stops the message brain works on; those that wait after it still run.
-    const stopped = this.interrupting;
+    // Esc stops the message brain works on; those that wait after it still run. brain says which
+    // result it stopped, also when that is the next message, as the Esc came just as one ended;
+    // of a brain older than the window, the result after the Esc counts.
+    const stopped = typeof line.interrupted === 'boolean' ? line.interrupted : this.interrupting;
     this.interrupting = false;
     this.pending = Math.max(0, this.pending - 1);
     this.endStream();
@@ -517,7 +544,11 @@ export class Chat {
     });
     this.add(card.element);
     this.questions.set(id, card);
-    card.focus();
+    // Keys meant for the box must not answer, such as an Enter or a space that approves a command
+    // not yet read: while something is written in the box, or was typed there a moment ago, the
+    // card waits for a click.
+    const typing = this.doc.activeElement === this.input && (this.input.value !== '' || Date.now() - this.typedAt < TYPING_MS);
+    if (!typing) card.focus();
   }
 
   /** brain has its answer, or no longer waits for one; the card shows `said`. */
@@ -557,7 +588,9 @@ export class Chat {
   }
 
   private key(event: KeyboardEvent): void {
-    if (this.popup.key(event.key)) return event.preventDefault();
+    this.typedAt = Date.now();
+    // Shift+Tab changes the mode, also while a list is open; Tab alone picks from it.
+    if (!(event.key === 'Tab' && event.shiftKey) && this.popup.key(event.key)) return event.preventDefault();
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
       this.submit();

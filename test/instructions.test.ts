@@ -33,6 +33,7 @@ function write(path: string, content: string | Buffer): string {
 /** Makes a folder the root of a repository. */
 function repository(path = 'project'): string {
   mkdirSync(at(path, '.git'), { recursive: true });
+  writeFileSync(at(path, '.git', 'HEAD'), 'ref: refs/heads/main\n');
   return at(path);
 }
 
@@ -88,6 +89,15 @@ describe('where instructions are looked for', () => {
     ]);
     expect(found.conditional).toEqual([]);
     expect(found.skipped).toEqual([]);
+  });
+
+  it('takes the root of the repository as Git does: an empty .git (as the sandbox makes) is none, a .git file is one', () => {
+    repository();
+    write('project/AGENTS.md', 'root');
+    mkdirSync(at('project', 'sub', '.git'), { recursive: true });
+    expect(brief(loadInstructions(at('project', 'sub'), options()).always)).toEqual([['project', 'project/AGENTS.md', 'root']]);
+    write('project/sub/tree/.git', 'gitdir: ../../.git/worktrees/tree');
+    expect(loadInstructions(at('project', 'sub', 'tree'), options()).always).toEqual([]);
   });
 
   it('finds nothing where there is nothing', () => {

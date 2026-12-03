@@ -20,6 +20,8 @@ export class QuestionCard {
     answer: Answer,
   ) {
     this.element = make(doc, 'div', 'question');
+    // It can take the keyboard without any of its buttons having it; Tab leads on to them.
+    this.element.tabIndex = -1;
     this.answers = make(doc, 'div', 'answers');
     const context = asText(request.context);
     if (context) this.element.append(make(doc, 'pre', 'context', context));
@@ -34,9 +36,13 @@ export class QuestionCard {
     this.answers.replaceChildren(make(this.doc, 'div', 'said', said));
   }
 
-  /** The keyboard goes to the first field or button. */
+  /**
+   * The keyboard goes to the field to write in, else to the card itself: from there Tab or a click
+   * picks a choice, and an Enter or a space meant for the box answers nothing, not even the
+   * choice brain suggests.
+   */
   focus(): void {
-    this.answers.querySelector<HTMLElement>('input, button')?.focus();
+    (this.answers.querySelector<HTMLElement>('input.answer') ?? this.element).focus();
   }
 
   /** A line of text to write, sent with Enter or the button, or skipped. */

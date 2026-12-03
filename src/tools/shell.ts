@@ -31,13 +31,19 @@ export interface ShellResult {
   letGo?: boolean;
 }
 
+/**
+ * Turns the program and arguments of a command into others, e.g. to run it inside a sandbox.
+ * `release` takes down what was set up for it, once the command ended or could not start.
+ */
+export type ShellWrap = (file: string, args: string[]) => { file: string; args: string[]; release?: () => void };
+
 export interface ShellOptions {
   /** Text passed to the command on its standard input. */
   input?: string;
   /** Extra environment variables. */
   env?: Record<string, string>;
   /** Wraps the shell invocation, e.g. to run it inside a sandbox. */
-  wrap?: (file: string, args: string[]) => { file: string; args: string[] };
+  wrap?: ShellWrap;
   /** Start this program with these arguments instead of handing the command to the shell. */
   direct?: { file: string; args: string[] };
   /**
@@ -68,8 +74,8 @@ export function shellInvocation(command: string, platform: NodeJS.Platform = pro
 /** Starts a command with stdout and stderr as pipes. */
 export function startShell(command: string, cwd: string, options: ShellOptions = {}): ChildProcess {
   const plain = options.direct ?? shellInvocation(command);
-  const { file, args } = options.wrap ? options.wrap(plain.file, plain.args) : plain;
-  return spawn(file, args, {
+  const { file, args, release }: ReturnType<ShellWrap> = options.wrap ? options.wrap(plain.file, plain.args) : plain;
+  const child = spawn(file, args, {
     cwd,
     env: options.env ? { ...process.env, ...options.env } : process.env,
     windowsHide: true,
@@ -77,6 +83,9 @@ export function startShell(command: string, cwd: string, options: ShellOptions =
     detached: !IS_WINDOWS,
     stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
   });
+  // "close" comes once, also after a start that failed.
+  if (release) child.once('close', release);
+  return child;
 }
 
 /** Stops a process group on POSIX: the negative id names the group. */
@@ -171,6 +180,8 @@ export function runShell(command: string, cwd: string, timeoutMs: number, signal
       kill();
     }, timeoutMs);
     signal?.addEventListener('abort', kill, { once: true });
+    // Stopped before it started: it ends at once, as it would have a moment later.
+    if (signal?.aborted) kill();
 
     const finish = (code: number | null) => {
       if (done) return;

@@ -4,14 +4,30 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { endProgram, ignore, isRunning, startedProgram, withTimeout } from '../src/mcp-process.js';
+import { descendantsIn, endProgram, ignore, isRunning, processTable, startedProgram, withTimeout } from '../src/mcp-process.js';
 import { processRuns } from './support/int-mcp-stdio.js';
 
-/** A node program that runs until it is ended. */
-async function longRunning(): Promise<ChildProcess> {
-  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+/** A node program that runs until it is ended; `stubborn`, it ignores SIGTERM. */
+async function longRunning(stubborn = false): Promise<ChildProcess> {
+  const code = `${stubborn ? "process.on('SIGTERM', () => {}); " : ''}setInterval(() => {}, 1000)`;
+  const child = spawn(process.execPath, ['-e', code], { stdio: 'ignore' });
   await once(child, 'spawn');
   return child;
+}
+
+/** The process id of a program, which a program that was started always has. */
+function pidOf(program: ChildProcess): number {
+  if (program.pid === undefined) throw new Error('not started');
+  return program.pid;
+}
+
+/** Waits until `pid` has ended, at most two seconds: what was killed is gone a moment later. */
+async function gone(pid: number): Promise<boolean> {
+  for (const started = Date.now(); Date.now() - started < 2000; ) {
+    if (!processRuns(pid)) return true;
+    await new Promise((done) => setTimeout(done, 20));
+  }
+  return false;
 }
 
 describe('the programs of MCP servers', () => {
@@ -47,18 +63,83 @@ describe('the programs of MCP servers', () => {
     await once(quick, 'exit');
     await endProgram(quick, 'linux');
 
-    // A program that ignores the request to end: on Windows taskkill cannot fail that way, so a
-    // platform without taskkill is told, and the program ignores SIGTERM where signals exist.
-    const stubborn = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: 'ignore' });
-    await once(stubborn, 'spawn');
+    // A program that no signal reaches: brain waits for it twice (after SIGTERM, then after
+    // SIGKILL), and then goes on without it.
+    const stubborn = await longRunning(true);
     const kill = stubborn.kill.bind(stubborn);
-    stubborn.kill = () => true; // the request goes nowhere
+    stubborn.kill = () => true; // the signals go nowhere
     const started = Date.now();
-    await endProgram(stubborn, 'linux', 200);
-    expect(Date.now() - started).toBeGreaterThanOrEqual(150);
+    await endProgram(stubborn, 'linux', 200, async () => '');
+    expect(Date.now() - started).toBeGreaterThanOrEqual(350);
     expect(isRunning(stubborn)).toBe(true);
     kill('SIGKILL');
     await once(stubborn, 'exit');
+  });
+
+  it('ends a program that ignores SIGTERM with SIGKILL once the wait is over', async () => {
+    const stubborn = await longRunning(true);
+    await endProgram(stubborn, 'linux', 200, async () => '');
+    expect(isRunning(stubborn)).toBe(false);
+  });
+
+  it('ends what a program started, too: with SIGTERM, and with SIGKILL what is still there when the wait is over', async () => {
+    const program = await longRunning();
+    const polite = await longRunning();
+    const stubborn = await longRunning();
+    // A process table where the program started `polite`, and `polite` started `stubborn`.
+    const table = async () => `  PID  PPID\n${pidOf(polite)} ${pidOf(program)}\n\n${pidOf(stubborn)}   ${pidOf(polite)}\n`;
+    // Where signals exist, a program can ignore SIGTERM; on Windows every kill ends it, so here `stubborn` ignores it by being passed over.
+    const kill = process.kill.bind(process);
+    const sent: string[] = [];
+    const spy = vi.spyOn(process, 'kill').mockImplementation((pid: number, name?: string | number) => {
+      if (name !== 0) sent.push(`${pid === pidOf(stubborn) ? 'stubborn' : 'polite'} ${String(name)}`);
+      return pid === pidOf(stubborn) && name === 'SIGTERM' ? true : kill(pid, name);
+    });
+    try {
+      const started = Date.now();
+      await endProgram(program, 'linux', 300, table);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(250);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(sent).toEqual(['polite SIGTERM', 'stubborn SIGTERM', 'polite SIGKILL', 'stubborn SIGKILL']);
+    expect(isRunning(program)).toBe(false);
+    expect(await gone(pidOf(polite))).toBe(true);
+    expect(await gone(pidOf(stubborn))).toBe(true);
+  });
+
+  it('does not keep the program waiting for what it started once that has ended', async () => {
+    const program = await longRunning();
+    const child = await longRunning();
+    const started = Date.now();
+    await endProgram(program, 'linux', 2000, async () => `${pidOf(child)} ${pidOf(program)}`);
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(await gone(pidOf(child))).toBe(true);
+  });
+
+  it('reads which processes a process started from the process table', async () => {
+    expect(descendantsIn('  PID  PPID\n 10 1\n 11 10\n 12 11\n 13 10\n 20 1\nnot a line\n', 10)).toEqual([11, 13, 12]);
+    expect(descendantsIn('', 10)).toEqual([]);
+    // Without ps the table is empty; with it, it lists this process under its parent.
+    const empty = mkdtempSync(join(tmpdir(), 'brain-no-programs-'));
+    vi.stubEnv('PATH', empty);
+    try {
+      expect(await processTable()).toBe('');
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(empty, { recursive: true, force: true });
+    }
+    if (process.platform !== 'win32') expect(await processTable()).toMatch(new RegExp(`^\\s*${process.pid}\\s+${process.ppid}\\s*$`, 'm'));
+  });
+
+  it.runIf(process.platform !== 'win32')('ends a real tree: a program that started one that ignores SIGTERM', async () => {
+    const script = "const { spawn } = require('node:child_process'); const child = spawn(process.execPath, ['-e', \"process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)\"], { stdio: 'ignore' }); console.log(child.pid); setInterval(() => {}, 1000);";
+    const program = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'] });
+    const [line] = (await once(program.stdout, 'data')) as [Buffer];
+    const child = Number(String(line).trim());
+    await endProgram(program, 'linux', 300);
+    expect(isRunning(program)).toBe(false);
+    expect(await gone(child)).toBe(true);
   });
 
   it('on Windows asks taskkill, and a taskkill that cannot be started leaves the program running', async () => {
