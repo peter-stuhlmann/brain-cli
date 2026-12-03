@@ -543,9 +543,10 @@ describe('--worktree', () => {
     const r = await run(['-p', 'go', ...ws.endpoint(), '--worktree', 'feature'], { cwd: repo, chdir: (dir) => void moves.push(dir) });
     const path = join(repo, '.brain', 'worktrees', 'feature');
     expect(r.code).toBe(0);
-    expect(moves).toEqual([path]);
+    // Git names the folder by its long name, the temp folder of the test may have the short one of Windows.
+    expect(moves.map((dir) => realpathSync.native(dir))).toEqual([realpathSync.native(path)]);
     expect(existsSync(join(path, 'README.md'))).toBe(true);
-    expect(r.stderr).toContain(`The work is in the worktree ${path} (branch worktree-feature).`);
+    expect(r.stderr).toContain(`The work is in the worktree ${realpathSync.native(path)} (branch worktree-feature).`);
   });
 
   it('the hooks of the session make it when there are any', async () => {

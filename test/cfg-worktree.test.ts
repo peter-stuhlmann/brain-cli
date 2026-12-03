@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createWorktree, gitRunner, randomName, removeWorktree, repositoryRoot, worktreeHasWork, WorktreeError, type GitRunner } from '../src/worktree.js';
-import { checkoutApproval } from '../src/agent/session-worktree.js';
+import { checkoutApproval, folderInCopy } from '../src/agent/session-worktree.js';
 import type { ApprovalRequest } from '../src/approval.js';
 import { useScratch } from './support/cfg-files.js';
 
@@ -30,7 +30,8 @@ function gitExcept(replace: (args: string[]) => Promise<string> | undefined): Gi
   return (args, cwd) => replace(args) ?? realGit(args, cwd);
 }
 
-const same = (a: string, b: string) => expect(realpathSync(resolve(a)).toLowerCase()).toBe(realpathSync(resolve(b)).toLowerCase());
+/** The same folder, whatever the spelling: Git gives the long name where the temp folder may have the short 8.3 name of Windows. */
+const same = (a: string, b: string) => expect(realpathSync.native(resolve(a)).toLowerCase()).toBe(realpathSync.native(resolve(b)).toLowerCase());
 
 describe('gitRunner', () => {
   it('says so when Git is not installed', async () => {
@@ -127,6 +128,22 @@ describe('createWorktree', () => {
       ['shell', 'git worktree add y'],
     ]);
     expect(requests[0]?.details).toContain("the repository's own Git config names (filters)");
+  });
+
+  it('finds the folder of the copy that stands where the session stands, whatever the spelling, and never one outside the copy', () => {
+    const repo = scratch.folder('spelled', 'repo');
+    scratch.folder('spelled', 'repo', 'src', 'deep');
+    const copy = scratch.folder('spelled', 'repo', '.brain', 'worktrees', 'w');
+    scratch.folder('spelled', 'repo', '.brain', 'worktrees', 'w', 'src');
+    const tree = { path: copy, repo };
+    // Git names the repository where it really is; the session may stand in it by a link, or by the short 8.3 name of Windows.
+    const other = scratch.at('spelled', 'other-name');
+    symlinkSync(repo, other, 'junction');
+    expect(folderInCopy(tree, join(other, 'src'))).toBe(join(copy, 'src'));
+    expect(folderInCopy(tree, repo)).toBe(copy);
+    // A folder the copy does not have, and one outside the repository, lead to the top of the copy.
+    expect(folderInCopy(tree, join(repo, 'src', 'deep'))).toBe(copy);
+    expect(folderInCopy(tree, scratch.folder('spelled', 'elsewhere'))).toBe(copy);
   });
 
   it('needs a commit to start from', async () => {

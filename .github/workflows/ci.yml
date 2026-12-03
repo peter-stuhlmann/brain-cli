@@ -16,6 +16,8 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
         node: [20, 22, 24]
     runs-on: ${{ matrix.os }}
+    # A whole run takes some minutes; one that hangs stops here instead of after GitHub's six hours.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,5 +33,18 @@ jobs:
       - run: npm ci
       # The source and the tests type-check under the strict settings of tsconfig.json.
       - run: npm run typecheck
-      # Builds, runs every test and fails when less than 100 % of the source is covered.
-      - run: npm run coverage
+      # Builds, runs every test and fails when less than 100 % of the source is covered. Failed tests
+      # become annotations of the run; what still holds the process open at its end is listed.
+      - name: npm run coverage
+        shell: bash
+        timeout-minutes: 30
+        run: npm run coverage -- --reporter=default --reporter=github-actions --reporter=hanging-process 2>&1 | tee test-output.txt; exit "${PIPESTATUS[0]}"
+      # The last lines the tests printed, as an annotation: it can be read without the log, which
+      # GitHub gives out only to those who may change the repository. It shows where a run got stuck.
+      - name: Last lines of the tests
+        if: failure() || cancelled()
+        shell: bash
+        run: |
+          [ -f test-output.txt ] || exit 0
+          message=$(tail -n 60 test-output.txt | perl -pe 's/\e\[[0-9;]*m//g; s/%/%25/g; s/\r//g' | awk 'BEGIN { ORS = "%0A" } { print }')
+          echo "::error title=Last lines of the tests (${{ matrix.os }}, Node ${{ matrix.node }})::${message}"

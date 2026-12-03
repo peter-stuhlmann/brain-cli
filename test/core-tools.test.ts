@@ -188,10 +188,11 @@ describe('read_file', () => {
       writeFileSync(join(extra, 'shared.txt'), 'shared');
       const { tools, requests } = make({ directories: () => [extra] }, (request) => (request.kind === 'read' ? 'NOT ALLOWED' : null));
       expect(await call(tools, 'read_file', { path: join(outside, 'secret.txt') })).toBe('NOT ALLOWED');
-      expect(requests).toEqual([{ kind: 'read', subject: outside }]);
+      // Asked about where it really is: by the long name, also where the temp folder has the short 8.3 name of Windows.
+      expect(requests).toEqual([{ kind: 'read', subject: realpathSync.native(outside) }]);
       expect(await call(tools, 'read_file', { path: join(extra, 'shared.txt') })).toBe('1\tshared');
       expect(await call(tools, 'list_dir', { path: outside })).toBe('NOT ALLOWED');
-      expect(requests.at(-1)).toEqual({ kind: 'read', subject: outside });
+      expect(requests.at(-1)).toEqual({ kind: 'read', subject: realpathSync.native(outside) });
     } finally {
       await removeDir(outside);
       await removeDir(extra);
@@ -331,8 +332,8 @@ describe('list_dir, glob and grep', () => {
       expect(await call(tools, 'grep', { pattern: 'token', path: 'link' })).toBe('NOT ALLOWED');
       expect(await call(tools, 'grep', { pattern: 'token', path: 'link/key.txt' })).toBe('NOT ALLOWED');
       expect(requests).toEqual([
-        { kind: 'read', subject: realpathSync(outside) },
-        { kind: 'read', subject: realpathSync(outside) },
+        { kind: 'read', subject: realpathSync.native(outside) },
+        { kind: 'read', subject: realpathSync.native(outside) },
       ]);
       // Once the user agrees, the file found there is searched.
       const allowed = make();
@@ -360,6 +361,21 @@ describe('list_dir, glob and grep', () => {
     expect(await call(tools, 'edit_file', { path: file, old_string: 'a', new_string: 'b' })).toBe('NOT ALLOWED');
     expect(await call(tools, 'notebook_edit', { notebook_path: `${share}\\b.ipynb`, cell_id: 'c1', new_source: 'x' })).toBe('NOT ALLOWED');
     expect(requests.map((request) => request.subject)).toEqual([file, `${share}\\`, `${share}\\`, file, file, `${share}\\b.ipynb`]);
+  });
+
+  it('asks about a path on another computer as such on every system, and does not move it into the copy of a worktree', async () => {
+    // What counts as on another computer is given, so that this runs where Windows paths cannot be written.
+    const remote = join(dirname(dir), `another-computer-${process.pid}`);
+    const onAnotherComputer = (path: string) => path.startsWith(remote);
+    const file = join(remote, 'a.txt');
+    const { tools, requests } = make({ onAnotherComputer, remap: { from: dir, to: join(dir, 'copy') } }, (request) => (request.kind === 'read' ? 'NOT ALLOWED' : null));
+    expect(await call(tools, 'read_file', { path: file })).toBe('NOT ALLOWED');
+    expect(await call(tools, 'write_file', { path: file, content: 'x' })).toBe('NOT ALLOWED');
+    expect(await call(tools, 'edit_file', { path: file, old_string: 'a', new_string: 'b' })).toBe('NOT ALLOWED');
+    expect(await call(tools, 'notebook_edit', { notebook_path: join(remote, 'b.ipynb'), cell_id: 'c1', new_source: 'x' })).toBe('NOT ALLOWED');
+    // Asked about by the name it was given: nothing was looked up on that computer to find another.
+    expect(requests).toEqual([file, file, file, join(remote, 'b.ipynb')].map((subject) => ({ kind: 'read', subject })));
+    expect(existsSync(remote)).toBe(false);
   });
 
   it('stops after 200 matches', async () => {
@@ -461,6 +477,23 @@ describe('write_file, edit_file and notebook_edit', () => {
     expect(readFileSync(join(copy, 'a.txt'), 'utf8')).toBe('x');
     expect(await call(tools, 'write_file', { path: join(copy, 'b.txt'), content: 'y' })).toBe('Created b.txt (1 line).');
     expect(await call(tools, 'write_file', { path: join(dir, 'c.txt'), content: 'z' })).toBe('Created ../c.txt (1 line).');
+  });
+
+  it('writes into the copy also when the model names the original by another spelling, as a link or a short name', async () => {
+    // Git names the repository by where it really is; the model may name it as the session does,
+    // through a link, or (on Windows) by the short 8.3 name of a folder: C:\Users\RUNNER~1.
+    const repo = join(dir, 'repo');
+    const copy = join(repo, '.brain', 'worktrees', 'task');
+    mkdirSync(copy, { recursive: true });
+    const other = join(dir, 'other-name');
+    symlinkSync(repo, other, 'junction');
+    const { tools } = make({ cwd: copy, remap: { from: repo, to: copy } });
+    expect(await call(tools, 'write_file', { path: join(other, 'a.txt'), content: 'x' })).toBe('Created a.txt (1 line).');
+    expect(readFileSync(join(copy, 'a.txt'), 'utf8')).toBe('x');
+    expect(existsSync(join(repo, 'a.txt'))).toBe(false);
+    // The copy named by that spelling stays the copy, not a copy within the copy.
+    expect(await call(tools, 'write_file', { path: join(other, '.brain', 'worktrees', 'task', 'b.txt'), content: 'y' })).toBe('Created b.txt (1 line).');
+    expect(readFileSync(join(copy, 'b.txt'), 'utf8')).toBe('y');
   });
 });
 

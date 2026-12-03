@@ -312,6 +312,24 @@ describe('rules that allow', () => {
     expect(await approver.request({ kind: 'read', subject: 'C:\\elsewhere' })).toBe(DENIED);
   });
 
+  it('allows reading a folder that the rule names by another spelling: a link, or the short 8.3 name of Windows', async () => {
+    const top = mkdtempSync(join(tmpdir(), 'brain-read-rule-'));
+    try {
+      const shared = join(top, 'shared');
+      mkdirSync(join(shared, 'deep'), { recursive: true });
+      symlinkSync(shared, join(top, 'other-name'), 'junction');
+      // The tools ask about a file where it really is; the rule names the folder as the user typed it.
+      const { approver } = make({ allow: [`read:${join(top, 'other-name')}`, 'read://host/share'] }, false);
+      expect(await approver.request({ kind: 'read', subject: join(realpathSync.native(shared), 'deep', 'file') })).toBeNull();
+      expect(await approver.request({ kind: 'read', subject: realpathSync.native(top) })).toBe(DENIED);
+      // A rule for a folder on another computer is not looked up for that: Windows would log on there.
+      expect(await approver.request({ kind: 'read', subject: '//host/share/a' })).toBeNull();
+      expect(await approver.request({ kind: 'read', subject: '//host/other' })).toBe(DENIED);
+    } finally {
+      rmSync(top, { recursive: true, force: true });
+    }
+  });
+
   it('lets sandboxed and read-only commands run, and file changes in "edits" mode', async () => {
     const { approver } = make({}, false);
     expect(await approver.request({ kind: 'shell', subject: 'make all', sandboxed: true })).toBeNull();

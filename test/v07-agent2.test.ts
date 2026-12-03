@@ -646,7 +646,8 @@ describe('session tools', () => {
       await agent.send('go', never());
       expect(toolResults()[0]).toContain('The session works in the worktree');
       expect(toolResults()[0]).toContain('on the branch worktree-feature');
-      expect(agent.cwd.toLowerCase()).toBe(tree.toLowerCase());
+      // Git names the folder by its long name, the temp folder of the test may have the short one of Windows.
+      expect(realpathSync.native(agent.cwd).toLowerCase()).toBe(realpathSync.native(tree).toLowerCase());
       // From the next message on, the tools work there.
       model.script = [{ tool: { name: 'write_file', args: { path: 'new.txt', content: 'x' } } }, { text: 'written' }];
       await agent.send('write', never());

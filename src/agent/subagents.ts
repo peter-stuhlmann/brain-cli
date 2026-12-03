@@ -1,5 +1,4 @@
 import { existsSync } from 'node:fs';
-import { join, relative } from 'node:path';
 import { experimental_createSteering as createSteering, isStepCount, streamText, tool, type LanguageModel, type ModelMessage, type ToolSet } from 'ai';
 import { z } from 'zod';
 import type { AgentOptions } from './options.js';
@@ -22,6 +21,7 @@ import { randomName, worktreeHasWork, type Worktree } from '../worktree.js';
 import { CallLock } from './call-lock.js';
 import { AgentError, errorText } from './errors.js';
 import { agentMemoryDir, buildSystemPrompt, DELEGATE_NOTE, memoryNote, PLAN_AGENT_NOTE, SUBAGENT_NOTE, worktreeNote } from './prompt.js';
+import { folderInCopy } from './session-worktree.js';
 import { imageFiles, imageSink } from './steering.js';
 import { wrapTools, type ToolWrapHost } from './tool-wrapper.js';
 
@@ -333,8 +333,7 @@ export class SubAgents {
       }
     }
     // It stands in the same folder of the copy as the session does in the original.
-    const inCopy = tree ? join(tree.path, relative(tree.repo, host.opts.cwd)) : undefined;
-    const cwd = inCopy && existsSync(inCopy) ? inCopy : (tree?.path ?? host.opts.cwd);
+    const cwd = tree ? folderInCopy(tree, host.opts.cwd) : host.opts.cwd;
 
     const { model, profile } = this.modelFor(custom, kind);
     // Images it looks at arrive in its own conversation, not in the main one.

@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { newSessionId, saveSession } from '../src/session.js';
 import { LOGO, LOGO_WIDTH } from '../src/logo.js';
@@ -412,7 +412,8 @@ describe('the end', () => {
       expect(screen).toMatch(/Worktree\s+[a-z]+-[a-z]+-[a-z]+ · branch worktree-/);
       expect(await run.exit()).toBe(0);
       expect(moves).toHaveLength(2);
-      expect(resolve(moves[1]!)).toBe(resolve(repo));
+      // Git names the folder by its long name, the temp folder of the test may have the short one of Windows.
+      expect(realpathSync.native(moves[1]!)).toBe(realpathSync.native(repo));
       expect(existsSync(moves[0]!)).toBe(false);
     });
 
@@ -446,7 +447,7 @@ describe('the end', () => {
       expect(await run.tty.screen()).toContain('its changes are lost');
       await run.tty.press('r');
       expect(await run.done).toBe(0);
-      expect(JSON.parse(readFileSync(removed, 'utf8'))).toMatchObject({ hook_event_name: 'WorktreeRemove', name: 'busy', worktree_path: tree('busy') });
+      expect(JSON.parse(readFileSync(removed, 'utf8'))).toMatchObject({ hook_event_name: 'WorktreeRemove', name: 'busy', worktree_path: realpathSync.native(tree('busy')) });
       expect(existsSync(tree('busy'))).toBe(true);
     });
 

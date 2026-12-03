@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -138,8 +138,8 @@ describe('bwrapArgs', () => {
     expect(args.slice(0, 7)).toEqual(['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc']);
     expect(args.join(' ')).toContain(`--bind ${real(project)} ${real(project)}`);
     expect(args).not.toContain(scratch.at('missing'));
-    expect(args.join(' ')).toContain(`--tmpfs ${join(home, '.aws')}`);
-    expect(args.join(' ')).toContain(`--ro-bind /dev/null ${join(home, '.npmrc')}`);
+    expect(args.join(' ')).toContain(`--tmpfs ${real(join(home, '.aws'))}`);
+    expect(args.join(' ')).toContain(`--ro-bind /dev/null ${real(join(home, '.npmrc'))}`);
     expect(args.slice(-7)).toEqual(['--unshare-net', '--unshare-pid', '--unshare-ipc', '--die-with-parent', '--new-session', '--chdir', real(project)]);
     expect(bwrapArgs(project, { network: true }, home)).not.toContain('--unshare-net');
   });
@@ -153,11 +153,33 @@ describe('bwrapArgs', () => {
     const text = args.join(' ');
     const git = real(join(project, '.git'));
     expect(text.indexOf(`--ro-bind ${git} ${git}`)).toBeGreaterThan(text.indexOf(`--bind ${real(project)}`));
-    expect(text).toContain(`--ro-bind /dev/null ${agent}`);
+    expect(text).toContain(`--ro-bind /dev/null ${real(agent)}`);
     expect(text).not.toContain(runtime);
-    expect(bwrapArgs(project, {}, scratch.folder('nobody-linux'), {}).join(' ')).not.toContain(agent);
+    expect(bwrapArgs(project, {}, scratch.folder('nobody-linux'), {}).join(' ')).not.toContain(real(agent));
     // A protected folder that is not there has nothing to lay a layer over.
     expect(text).not.toContain('.claude');
+  });
+
+  it('lays its layers where things really are, once each: bubblewrap cannot make a place behind a link', () => {
+    // As /var/run is a link to /run on many systems, with the Docker socket in it.
+    const run = scratch.folder('run');
+    const socket = scratch.write('run/agent.sock', '');
+    const varRun = scratch.at('var-run');
+    symlinkSync(run, varRun, 'junction');
+    // A folder of secrets that is a link to the user's dotfiles.
+    const dotfiles = scratch.folder('dotfiles', 'aws');
+    const home = scratch.folder('linked-home');
+    symlinkSync(dotfiles, join(home, '.aws'), 'junction');
+    const args = bwrapArgs(scratch.folder('linked-project'), {}, home, { SSH_AUTH_SOCK: join(varRun, 'agent.sock') });
+    const text = args.join(' ');
+    expect(text).toContain(`--ro-bind /dev/null ${real(socket)}`);
+    expect(text).not.toContain(varRun);
+    expect(text).toContain(`--tmpfs ${real(dotfiles)}`);
+    expect(text).not.toContain(join(home, '.aws'));
+    // The same place by two names gets one layer.
+    symlinkSync(dotfiles, join(home, '.azure'), 'junction');
+    const twice = bwrapArgs(scratch.folder('linked-project'), {}, home, {});
+    expect(twice.filter((arg) => arg === real(dotfiles))).toHaveLength(1);
   });
 });
 

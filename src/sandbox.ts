@@ -238,7 +238,11 @@ export function bwrapArgs(cwd: string, config: SandboxConfig = {}, home = homedi
   // Laid over the writable project afterwards, so that they stay as they are (see `holdProtectedPlaces`).
   for (const path of protectedFolders(cwd)) if (existsSync(path)) args.push('--ro-bind', path, path);
   // An empty, read-only layer over what holds secrets, and over sockets that lead outside. Files need a file, folders a folder.
-  for (const { path, folder } of [...hiddenEntries(home), ...outsideSockets(env)]) {
+  // Laid where they really are: bubblewrap cannot make the place for a layer behind a link (`/var/run`
+  // is one to `/run`), and two names of the same socket need one layer.
+  const covered = new Map<string, boolean>();
+  for (const { path, folder } of [...hiddenEntries(home), ...outsideSockets(env)]) covered.set(real(path), folder);
+  for (const [path, folder] of covered) {
     if (folder) args.push('--tmpfs', path);
     else args.push('--ro-bind', '/dev/null', path);
   }

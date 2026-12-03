@@ -312,6 +312,23 @@ function isWithin(path: string, dir: string): boolean {
 }
 
 /**
+ * A path on another computer, as Windows writes it: `\\host\share`, `//host/share`, `\\?\UNC\…`.
+ * Looking at one makes Windows connect to that computer and log on there with the user's account.
+ */
+export function isNetworkPath(path: string, platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'win32' && /^[\\/]{2}/.test(path);
+}
+
+/**
+ * True when the folder a read rule names covers `subject`, which is where the file really is. The
+ * rule may name the folder by another spelling: through a link, or by the short 8.3 name Windows
+ * gives a long one (`C:\Users\RUNNER~1`). A folder on another computer is not looked at for that.
+ */
+function readRuleCovers(folder: string, subject: string): boolean {
+  return isWithin(subject, folder) || (!isNetworkPath(folder) && isWithin(subject, realPath(folder)));
+}
+
+/**
  * Where a path really is, with the links on its way followed: of the part that exists, and with
  * the rest (a file still to be made) added. A link in the project could otherwise lead outside it.
  */
@@ -414,7 +431,17 @@ export interface ApproverOptions {
   noYes?: boolean;
 }
 
-const normalize = (rules: string[] | undefined) => new Set((rules ?? []).map((rule) => rule.trim().toLowerCase()).filter(Boolean));
+/**
+ * Rules without regard to case, except for the folder of a read rule: it is looked up where it
+ * really is, and a folder of Linux or macOS may have capitals (they are compared without regard to case).
+ */
+const normalize = (rules: string[] | undefined) =>
+  new Set(
+    (rules ?? [])
+      .map((rule) => rule.trim())
+      .map((rule) => (/^read:/i.test(rule) ? `read:${rule.slice('read:'.length)}` : rule.toLowerCase()))
+      .filter(Boolean),
+  );
 
 /** Decides, and if necessary asks the user, whether an action may happen. */
 export class Approver {
@@ -570,7 +597,8 @@ export class Approver {
   }
 
   private rule(kind: ApprovalKind, subject: string): string | undefined {
-    if (kind === 'web' || kind === 'mcp' || kind === 'read') return `${kind}:${subject.toLowerCase()}`;
+    if (kind === 'read') return `read:${subject}`;
+    if (kind === 'web' || kind === 'mcp') return `${kind}:${subject.toLowerCase()}`;
     if (kind !== 'shell') return undefined;
     const prefix = commandPrefix(subject);
     if (!prefix) return undefined;
@@ -608,7 +636,7 @@ export class Approver {
     }
     if (kind === 'mcp') return has(`mcp:${subject.toLowerCase()}`) ?? (group ? has(`mcp:${group.toLowerCase()}`) : undefined);
     // A folder that was named covers everything below it.
-    if (kind === 'read') return [...set].find((rule) => rule.startsWith('read:') && isWithin(subject, rule.slice('read:'.length)));
+    if (kind === 'read') return [...set].find((rule) => rule.startsWith('read:') && readRuleCovers(rule.slice('read:'.length), subject));
     return undefined;
   }
 

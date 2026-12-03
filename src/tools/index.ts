@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { tool, type ToolSet } from 'ai';
 import { structuredPatch } from 'diff';
 import { z } from 'zod';
-import { realPath, shellRequest, type Approval } from '../approval.js';
+import { isNetworkPath, realPath, shellRequest, type Approval } from '../approval.js';
 import { showable, width } from '../text.js';
 import { pc, theme } from '../ui.js';
 import { applyEdit, clip, globMatcher, listFiles, looksBinary, ToolError } from './files.js';
@@ -85,6 +85,8 @@ export interface ToolContext {
    * untouched even when the model names it by its full path.
    */
   remap?: { from: string; to: string };
+  /** What counts as a path on another computer, which is not looked at before the user agrees: `isNetworkPath` unless a test says otherwise. */
+  onAnotherComputer?: (path: string) => boolean;
   /**
    * Announces something that runs in the foreground and can be moved to the background by the
    * user (Ctrl+B). `move` does that and returns what was moved, or undefined if it has ended.
@@ -212,27 +214,25 @@ async function withProblems(ctx: ToolContext, file: string, result: string): Pro
   return problems ? `${result}\n\n${problems}` : result;
 }
 
-/**
- * A path on another computer, as Windows writes it: `\\host\share`, `//host/share`, `\\?\UNC\…`.
- * Looking at one makes Windows connect to that computer and log on there with the user's account.
- */
-export function isNetworkPath(path: string, platform: NodeJS.Platform = process.platform): boolean {
-  return platform === 'win32' && /^[\\/]{2}/.test(path);
-}
+export { isNetworkPath } from '../approval.js';
 
 /** True for the error of a file that does not exist. */
 const isMissing = (err: unknown) => err instanceof Error && 'code' in err && err.code === 'ENOENT';
 
 export function createTools(ctx: ToolContext): ToolSet {
-  const { showImage, todos: keepTodos } = ctx;
+  const { showImage, todos: keepTodos, onAnotherComputer = isNetworkPath } = ctx;
   const within = (dir: string, file: string) => {
     const path = relative(dir, file);
     return !path.startsWith('..') && !isAbsolute(path);
   };
   const abs = (p: string) => {
     const file = resolve(ctx.cwd, p);
-    if (!ctx.remap || !within(ctx.remap.from, file) || within(ctx.remap.to, file)) return file;
-    return resolve(ctx.remap.to, relative(ctx.remap.from, file));
+    if (!ctx.remap || onAnotherComputer(file)) return file;
+    // Compared where they really are: the model may name the project by another spelling than Git
+    // does, through a link or by the short 8.3 name of Windows, and must not get out of the copy that way.
+    const [real, from, to] = [realPath(file), realPath(ctx.remap.from), realPath(ctx.remap.to)];
+    if (within(to, real)) return resolve(ctx.remap.to, relative(to, real));
+    return within(from, real) ? resolve(ctx.remap.to, relative(from, real)) : file;
   };
   const rel = (p: string) => relative(ctx.cwd, p).replace(/\\/g, '/') || '.';
 
@@ -244,7 +244,7 @@ export function createTools(ctx: ToolContext): ToolSet {
   async function mayRead(path: string, isFolder: boolean | (() => Promise<boolean>)): Promise<string | null> {
     const folders = [ctx.cwd, ...(ctx.directories?.() ?? [])];
     // A network path is not looked at before the question: Windows would connect to that computer and log on there.
-    if (isNetworkPath(path) && !folders.some((dir) => within(dir, path))) return ctx.approver.request({ kind: 'read', subject: path });
+    if (onAnotherComputer(path) && !folders.some((dir) => within(dir, path))) return ctx.approver.request({ kind: 'read', subject: path });
     // Where the file really is: a link in the project can point at a key anywhere on the disk.
     const real = realPath(path);
     for (const dir of folders) if (within(realPath(dir), real)) return null;
@@ -254,7 +254,7 @@ export function createTools(ctx: ToolContext): ToolSet {
 
   /** Asks before a file on another computer is changed, as before it is read: looking at it already logs on there. */
   async function mayChange(file: string): Promise<string | null> {
-    return isNetworkPath(file) ? mayRead(file, false) : null;
+    return onAnotherComputer(file) ? mayRead(file, false) : null;
   }
 
   /**

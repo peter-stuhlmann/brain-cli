@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
-import { join, relative } from 'node:path';
-import type { Approval } from '../approval.js';
+import { isAbsolute, join, relative } from 'node:path';
+import { realPath, type Approval } from '../approval.js';
 import { pc } from '../ui.js';
 import { createWorktree, randomName, removeWorktree, worktreeHasWork, WorktreeError, type CheckoutApproval, type Worktree } from '../worktree.js';
 import { AgentError } from './errors.js';
@@ -24,6 +24,19 @@ export async function createWorktreeWithHooks({ opts, hooks }: WorktreeMaker, na
   const path = made.output.trim().split(/\r?\n/).pop()?.trim();
   if (!path || !existsSync(path)) throw new AgentError(`the hook for WorktreeCreate did not print the folder it made${path ? ` (it printed "${path}", which does not exist)` : ''}`);
   return { name, path, branch: '', repo: opts.cwd, base: '', reused: false };
+}
+
+/**
+ * The folder of the copy that stands where `folder` stands in the original, or the top of the copy
+ * when it has none. Git names the repository where it really is, the session its folder perhaps
+ * through a link or by the short 8.3 name of Windows: both are compared where they really are, and
+ * the way never leads out of the copy.
+ */
+export function folderInCopy(tree: Pick<Worktree, 'path' | 'repo'>, folder: string): string {
+  const way = relative(realPath(tree.repo), realPath(folder));
+  if (way.startsWith('..') || isAbsolute(way)) return tree.path;
+  const inCopy = join(tree.path, way);
+  return existsSync(inCopy) ? inCopy : tree.path;
 }
 
 /** Asks the user before a worktree the model wants is checked out with programs of the repository's own. */
@@ -61,9 +74,8 @@ export class SessionWorktree {
     if (this.entered) return `The session is in the worktree ${this.entered.tree.path} already.`;
     const tree = await this.host.makeWorktree(name?.replace(/[^\w.-]/g, '-') || randomName());
     const from = this.host.cwd();
-    const inCopy = join(tree.path, relative(tree.repo, from));
     this.entered = { tree, from };
-    await this.host.changeDirectory(existsSync(inCopy) ? inCopy : tree.path);
+    await this.host.changeDirectory(folderInCopy(tree, from));
     return `The session works in the worktree ${tree.path}${tree.branch ? ` on the branch ${tree.branch}` : ''} now. exit_worktree goes back.`;
   }
 
