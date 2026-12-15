@@ -32,7 +32,9 @@ export default defineConfig({
       CLAUDE_CODE_TASK_LIST_ID: '',
       CLAUDE_CONFIG_DIR: '',
     },
-    testTimeout: 30_000,
+    // Starting a program (Node, PowerShell) takes several times as long on Windows: a test that
+    // starts brain or a hook again and again needs the room there, also on a busy computer.
+    testTimeout: process.platform === 'win32' ? 60_000 : 30_000,
     // `npm run coverage` measures how much of the source the tests run, and fails below 100 %:
     // brain itself and the VS Code extension.
     coverage: {

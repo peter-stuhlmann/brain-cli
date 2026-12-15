@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -227,7 +227,7 @@ describe('--output-format stream-json', () => {
     const lines = jsonLines(r.stdout);
     const [init] = lines;
     expect(init).toMatchObject({ type: 'system', subtype: 'init', model: 'm', permissionMode: 'default', mcp_servers: [], output_style: 'default', apiKeySource: 'none' });
-    expect(init.cwd!.toLowerCase()).toBe(workDir.toLowerCase());
+    expect(realpathSync.native(init.cwd!).toLowerCase()).toBe(realpathSync.native(workDir).toLowerCase());
     const id = init.session_id;
     expect(lines.every((line) => line.session_id === id)).toBe(true);
 

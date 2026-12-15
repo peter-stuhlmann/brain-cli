@@ -1,6 +1,7 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { realPath } from '../src/approval.js';
 import { isProjectTrusted, readProjectHooks, readProjectSettings, trustProject } from '../src/project.js';
 import type { Skill } from '../src/skills.js';
 import { useScratch } from './support/cfg-files.js';
@@ -154,7 +155,21 @@ describe('trust', () => {
     expect(isProjectTrusted('/p', 'h1', 'hooks')).toBe(false);
     expect(isProjectTrusted('/q', 'h2', 'hooks')).toBe(true);
     trustProject('/p', 'h3');
-    expect(JSON.parse(readFileSync(join(scratch.config, 'trusted-mcp.json'), 'utf8'))).toEqual({ '/p': 'h3' });
+    expect(JSON.parse(readFileSync(join(scratch.config, 'trusted-mcp.json'), 'utf8'))).toEqual({ [realPath('/p')]: 'h3' });
+  });
+
+  it('knows a project however its folder is written: through a link, by a short name, as it was kept before', () => {
+    const real = scratch.folder('real-project');
+    const link = scratch.at('linked-project');
+    symlinkSync(real, link, 'junction');
+    trustProject(link, 'h1', 'hooks');
+    expect(isProjectTrusted(real, 'h1', 'hooks')).toBe(true);
+    expect(isProjectTrusted(link, 'h1', 'hooks')).toBe(true);
+    expect(Object.keys(JSON.parse(readFileSync(join(scratch.config, 'trusted-hooks.json'), 'utf8')))).toEqual([realpathSync.native(real)]);
+    // An agreement kept under the spelling of then, before the folder counted by where it really is.
+    scratch.write('config/trusted-mcp.json', JSON.stringify({ [link]: 'old' }));
+    expect(isProjectTrusted(link, 'old')).toBe(true);
+    expect(isProjectTrusted(link, 'other')).toBe(false);
   });
 
   it('ignores a file of agreements that cannot be used', () => {
@@ -163,7 +178,7 @@ describe('trust', () => {
     scratch.write('config/trusted-mcp.json', JSON.stringify({ '/p': 'h', '/q': 7 }));
     expect(isProjectTrusted('/p', 'h')).toBe(true);
     trustProject('/r', 'x');
-    expect(JSON.parse(readFileSync(join(scratch.config, 'trusted-mcp.json'), 'utf8'))).toEqual({ '/p': 'h', '/r': 'x' });
+    expect(JSON.parse(readFileSync(join(scratch.config, 'trusted-mcp.json'), 'utf8'))).toEqual({ '/p': 'h', [realPath('/r')]: 'x' });
   });
 
   it('asks again next time when the agreement cannot be written', () => {

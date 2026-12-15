@@ -12,7 +12,7 @@ Usage:
   brain [options] [prompt]        start an interactive session (optionally with a first prompt)
   brain -p "prompt" [options]     answer once and exit (stdin is added to the prompt when piped)
   brain config                    create a profile
-  brain config list|path|check [name]|keychain|default <name>|remove <name>
+  brain config list|path|check [name]|keychain|search|default <name>|remove <name>
   brain mcp list|add|login|logout|remove
                                   manage MCP servers (see: brain mcp help)
   brain plugin list|install|…     manage plugins (see: brain plugin help)

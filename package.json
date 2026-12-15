@@ -10,7 +10,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=20.3"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && tsc -p vscode-extension/tsconfig.json && tsc -p vscode-extension/tsconfig.webview.json",

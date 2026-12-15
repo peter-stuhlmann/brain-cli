@@ -112,7 +112,7 @@ describe('runChecks', () => {
   it('says what is missing on a computer that has nothing', async () => {
     const checks = await runChecks({ cwd: scratch.root, languageServers: [{ name: 'py', command: 'pyright' }], system: computer({ nodeVersion: '18.2.0', env: {}, probe: () => undefined, fileExists: () => false }) });
     expect(byName(checks)).toMatchObject({
-      'Node.js': 'fail: 18.2.0 — brain needs 20 or newer',
+      'Node.js': 'fail: 18.2.0 — brain needs 20.3 or newer',
       Config: 'fail: No model configured yet.',
       Shell: 'fail: sh cannot be started: commands of the model will fail',
       Git: 'warn: not found: worktrees and the file completion that leaves out ignored files need it',
@@ -127,6 +127,13 @@ describe('runChecks', () => {
       { name: 'Config', state: 'fail', detail: 'No model configured yet.' },
     ]);
     expect(checks.some((check) => check.name === 'Profile' || check.name === 'Model provider' || check.name === 'Key bindings')).toBe(false);
+  });
+
+  it('takes Node.js from 20.3 on, counting each part of the version as a number', async () => {
+    const node = async (nodeVersion: string) => byName(await runChecks({ cwd: scratch.root, system: computer({ nodeVersion }) }))['Node.js'];
+    expect(await node('20.2.9')).toBe('fail: 20.2.9 — brain needs 20.3 or newer');
+    expect(await node('3.30.0')).toBe('fail: 3.30.0 — brain needs 20.3 or newer');
+    for (const recent of ['20.3.0', '20.10.0', '21.0.0', '100.0.0']) expect(await node(recent)).toBe(`ok: ${recent}`);
   });
 
   it('checks PowerShell and has no sandbox on Windows, and looks for language servers with where', async () => {

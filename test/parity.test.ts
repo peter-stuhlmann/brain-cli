@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -449,21 +449,26 @@ describe('MCP resources and prompts', () => {
     const ok = await brain(['-p', '/mcp__notes__review 12 the error handling', ...endpoint()]);
     expect(ok.stdout).toBe('Reviewed.\n');
     expect(model.lastUserMessage).toMatch(/Review change 12 with focus on the error handling\.$/);
+  });
 
-    // A prompt that brings an image sends it along.
+  it('sends along the image a prompt of a server brings', async () => {
+    writeConfig({ mcpServers: { notes: server() } });
     model.script = [{ text: 'A logo.' }];
     await brain(['-p', '/mcp__notes__logo', ...endpoint()]);
     const content = partsOf(model.lastMessages.at(-1));
     expect(content[0]!.text).toContain('Describe this logo.');
     expect(content.filter((part) => part.type !== 'text')).toHaveLength(1);
+  });
 
+  it('says what a prompt of a server is missing, and which prompts there are, without asking the model', async () => {
+    writeConfig({ mcpServers: { notes: server() } });
     const missing = await brain(['-p', '/mcp__notes__review', ...endpoint()]);
     expect(missing.code).toBe(1);
     expect(missing.stderr).toContain('Missing argument number. Usage: /mcp__notes__review <number> [focus]');
     const unknown = await brain(['-p', '/mcp__notes__nothing', ...endpoint()]);
     expect(unknown.code).toBe(1);
     expect(unknown.stderr).toContain('There is no MCP prompt /mcp__notes__nothing. Known: /mcp__notes__review');
-    expect(model.requests).toHaveLength(2);
+    expect(model.requests).toHaveLength(0);
   });
 });
 
@@ -549,7 +554,7 @@ describe('hooks of a project', () => {
     writeConfig({ hooks: { SessionStart: [{ command: 'node where.js' }] } });
     model.script = [{ text: 'ok' }];
     await brain(['-p', 'x', '--no-tools', ...endpoint()]);
-    expect(readFileSync(join(workDir, 'seen.txt'), 'utf8')).toBe(workDir);
+    expect(realpathSync.native(readFileSync(join(workDir, 'seen.txt'), 'utf8'))).toBe(realpathSync.native(workDir));
   });
 });
 

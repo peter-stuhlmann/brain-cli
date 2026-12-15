@@ -204,6 +204,39 @@ describe('brain config and the keychain', () => {
     await runConfigCommand(['remove', 'loc'], run.term, { keychain });
   });
 
+  it('keeps the key of the web search in the keychain, replaces it there, and takes it out when it is no longer used', async () => {
+    const keychain = memoryKeychain();
+    const run = wizard(['tvly-secret'], ['Tavily', 'Enter the key, kept in the keychain']);
+    await runConfigCommand(['search'], run.term, { env: {}, keychain });
+    expect(run.menus[1]!.labels).toEqual(['Environment variable', 'Enter the key, kept in the keychain', 'Enter the key', 'No key']);
+    expect(config().search).toEqual({ provider: 'tavily', apiKey: 'keychain:search.apiKey' });
+    expect(readFileSync(configFile(), 'utf8')).not.toContain('tvly-secret');
+    expect(keychain.entries.get('search.apiKey')).toBe('tvly-secret');
+    await runConfigCommand(['search'], wizard(['brave-secret'], ['Brave Search', 'Enter the key, kept in the keychain']).term, { env: {}, keychain });
+    expect(keychain.entries.get('search.apiKey')).toBe('brave-secret');
+    await runConfigCommand(['search'], wizard([], ['DuckDuckGo']).term, { env: {}, keychain });
+    expect(keychain.entries.has('search.apiKey')).toBe(false);
+    expect(config().search).toBeUndefined();
+    // A key of the keychain the config names by hand is someone else's: it stays.
+    keychain.entries.set('work', 'sk-work');
+    writeFileSync(configFile(), JSON.stringify({ profiles: {}, search: { provider: 'brave', apiKey: 'keychain:work' } }));
+    await runConfigCommand(['search'], wizard([], ['DuckDuckGo']).term, { env: {}, keychain });
+    expect(keychain.entries.get('work')).toBe('sk-work');
+  });
+
+  it('brain config keychain moves a key of the web search written into the config file as well', async () => {
+    const keychain = memoryKeychain();
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(configFile(), JSON.stringify({ profiles: { a: { provider: 'openai', model: 'm', apiKey: 'env:A' } }, search: { provider: 'tavily', apiKey: 'tvly-plain' } }));
+    const run = wizard([], []);
+    await runConfigCommand(['keychain'], run.term, { keychain });
+    expect(config().search).toEqual({ provider: 'tavily', apiKey: 'keychain:search.apiKey' });
+    expect(keychain.entries.get('search.apiKey')).toBe('tvly-plain');
+    expect(run.logs[0]).toBe('Moved the key of the web search into the test keychain.');
+    await runConfigCommand(['keychain'], run.term, { keychain });
+    expect(run.logs.at(-1)).toBe('No key is written into the config file; nothing to move.');
+  });
+
   it('brain config keychain moves the keys of the config file into the keychain', async () => {
     const keychain = memoryKeychain();
     mkdirSync(dir, { recursive: true });

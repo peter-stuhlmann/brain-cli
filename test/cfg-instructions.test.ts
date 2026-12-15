@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { instructionsFor, loadInstructions, matchesPaths, type InstructionOptions, type Instructions } from '../src/instructions.js';
@@ -39,8 +39,12 @@ describe('the rules of the system for paths', () => {
   });
 
   it('on Windows asks before an import from another computer, written with backslashes or slashes', () => {
-    const { root, options } = project();
-    const main = scratch.write('project/AGENTS.md', 'See @\\\\server\\share\\notes.md and @//server/share/more.md please.');
+    // The project by where it really is: on macOS the temp folder lies behind a link, and a path that
+    // Windows would send to another computer is judged as it is written, never looked up.
+    const { root: written, options } = project();
+    const root = realpathSync.native(written);
+    scratch.write('project/AGENTS.md', 'See @\\\\server\\share\\notes.md and @//server/share/more.md please.');
+    const main = join(root, 'AGENTS.md');
     const windows = loadInstructions(root, options({ platform: 'win32' }));
     const reason = 'on another computer and not allowed';
     // Paths are read the way this machine reads them: only on Windows is a backslash a separator, so

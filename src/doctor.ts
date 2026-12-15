@@ -123,8 +123,9 @@ export async function runChecks(input: DoctorInput): Promise<Check[]> {
   const system: DoctorSystem = { ...realSystem(), ...input.system };
   const windows = system.platform === 'win32';
   const checks: Check[] = [];
-  const major = Number(system.nodeVersion.split('.')[0]);
-  checks.push({ name: 'Node.js', state: major >= 20 ? 'ok' : 'fail', detail: `${system.nodeVersion}${major >= 20 ? '' : ' — brain needs 20 or newer'}` });
+  // 20.3 brought AbortSignal.any, which every request with a time limit uses.
+  const recent = system.nodeVersion.localeCompare('20.3', 'en', { numeric: true }) >= 0;
+  checks.push({ name: 'Node.js', state: recent ? 'ok' : 'fail', detail: `${system.nodeVersion}${recent ? '' : ' — brain needs 20.3 or newer'}` });
 
   let profile = input.profile;
   try {

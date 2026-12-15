@@ -285,19 +285,22 @@ describe('running commands', () => {
 
   // PowerShell ends before the stop and leaves a program behind that taskkill can no longer reach
   // through it: found as a child of the ended shell, it is ended all the same.
-  it.runIf(process.platform === 'win32')('ends what a stopped command left behind on Windows once its shell ended, and stops waiting for its output', async () => {
-    const left = await stopLeaving(`Start-Process -NoNewWindow '${node}' -ArgumentList '-e','"${LEFT_BEHIND}"'`, {}, 3000);
-    await until(() => !alive(left), 'the program left behind to end', 10_000);
+  // The command has 8 s: on a busy computer PowerShell and Node may take some seconds to start, and
+  // what is left behind has to have printed its id by then.
+  it.runIf(process.platform === 'win32')('ends what a stopped command left behind on Windows once its shell ended, and stops waiting for its output', { timeout: 45_000 }, async () => {
+    const left = await stopLeaving(`Start-Process -NoNewWindow '${node}' -ArgumentList '-e','"${LEFT_BEHIND}"'`, {}, 8000);
+    await until(() => !alive(left), 'the program left behind to end', 15_000);
   });
 
   // Left behind in the command's process group, which is ended with it; or in a group of its own,
-  // which is beyond reach and only let go of.
+  // which is beyond reach and only let go of. The command has 3 s: on a busy computer the second
+  // Node may take more than a moment to start and print its id.
   it.skipIf(process.platform === 'win32').each([
     ['in its process group', false],
     ['in a group of its own', true],
   ])('stops waiting for the output of a stopped command once its shell ended, with a program left %s', async (_, ownGroup) => {
     const leaving = `require('child_process').spawn(process.execPath, ['-e', '${LEFT_BEHIND}'], { stdio: 'inherit', detached: ${ownGroup} }).unref()`;
-    const left = await stopLeaving('', direct(leaving), 300);
+    const left = await stopLeaving('', direct(leaving), 3000);
     if (!ownGroup) await until(() => !alive(left), 'the program left behind to end', 10_000);
   });
 
@@ -317,13 +320,13 @@ describe('running commands', () => {
     const stopped = await running;
     expect(stopped.timedOut).toBe(false);
     expect(stopped.code).not.toBe(0);
-    // Stopped before it started: it does not wait out its time, and does not get to write anything.
+    // Stopped before it started: it is not started, so it does not get to write anything.
     const marker = join(dir, 'ran.txt');
-    const began = Date.now();
-    const late = await runShell('', dir, 30_000, AbortSignal.abort(), direct(`setTimeout(() => require('fs').writeFileSync(${JSON.stringify(marker)}, 'x'), 1500); setTimeout(() => {}, 30000)`));
-    expect(Date.now() - began).toBeLessThan(10_000);
-    expect(late.timedOut).toBe(false);
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+    let started = false;
+    const late = await runShell('', dir, 30_000, AbortSignal.abort(), { ...direct(`require('fs').writeFileSync(${JSON.stringify(marker)}, 'x')`), onStart: () => (started = true) });
+    expect(late).toEqual({ code: null, output: '', stdout: '', stderr: '', timedOut: false });
+    expect(started).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 500));
     expect(existsSync(marker)).toBe(false);
   });
 

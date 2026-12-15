@@ -151,6 +151,45 @@ export function hostOf(url: string): string {
 /** The signal of a request: it ends after `ms`, or earlier when the turn is stopped. */
 const withTimeout = (ms: number, signal: AbortSignal | undefined) => (signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms));
 
+/** The codes of Node.js for a certificate it cannot check. */
+const CERTIFICATE_PROBLEM = /CERT|SELF_SIGNED|UNABLE_TO_(GET|VERIFY)/;
+const NAME_NOT_FOUND = new Set(['ENOTFOUND', 'EAI_AGAIN']);
+
+/**
+ * In words, why a request got no answer: Node.js says only "fetch failed", and keeps the reason in
+ * `cause`. Where a browser on the same computer gets through, it is mostly a program that looks into
+ * HTTPS connections (an antivirus, the firewall of a company) with a certificate of its own, or a
+ * proxy: Node.js takes neither the certificates nor the proxy of the system settings.
+ */
+export function connectionProblem(err: unknown, url: URL | string, ms: number): WebError {
+  const host = new URL(url).host;
+  const failure = err instanceof Error ? err : new Error(String(err));
+  if (failure.name === 'TimeoutError') return new WebError(`${host} did not answer within ${ms / 1000} s.`);
+  const cause: unknown = failure.cause;
+  const code = cause && typeof cause === 'object' && 'code' in cause ? String(cause.code) : '';
+  if (CERTIFICATE_PROBLEM.test(code)) {
+    return new WebError(
+      `The connection to ${host} was refused: its certificate could not be checked (${code}). If a browser on this computer gets through, a program there looks into HTTPS connections (an antivirus, the firewall of a company) with a certificate Node.js does not know, as it does not use the certificates of the system. Give it that certificate with the environment variable NODE_EXTRA_CA_CERTS=/path/to/certificate.pem, or let a recent Node.js use those of the system with NODE_OPTIONS=--use-system-ca.`,
+    );
+  }
+  if (NAME_NOT_FOUND.has(code)) return new WebError(`The name ${host} could not be found (${code}): there is no network, or no name server can be reached.`);
+  if (code) {
+    return new WebError(
+      `No connection to ${host} (${code}). If this computer reaches the web through a proxy: Node.js does not take it from the system settings. Set HTTPS_PROXY to its address and, with a recent Node.js, NODE_USE_ENV_PROXY=1.`,
+    );
+  }
+  return new WebError(`The request to ${host} failed: ${failure.message}.`);
+}
+
+/** Sends a request with a time limit. A failure is explained in words; a stop of the turn stays what it is. */
+async function request(url: URL | string, init: RequestInit, ms: number, signal?: AbortSignal): Promise<Response> {
+  try {
+    return await fetch(url, { ...init, signal: withTimeout(ms, signal) });
+  } catch (err) {
+    throw signal?.aborted ? err : connectionProblem(err, url, ms);
+  }
+}
+
 /** How many redirects on the same host are followed. */
 const MAX_REDIRECTS = 10;
 
@@ -179,11 +218,12 @@ export async function fetchPage(url: string, signal?: AbortSignal): Promise<Page
   let current = target;
   let response: Response;
   for (let hops = 0; ; hops++) {
-    response = await fetch(current, {
-      headers: { 'user-agent': USER_AGENT, accept: 'text/html,application/json,text/plain,*/*;q=0.8', 'accept-language': 'en,de;q=0.8' },
-      redirect: 'manual',
-      signal: withTimeout(30_000, signal),
-    });
+    response = await request(
+      current,
+      { headers: { 'user-agent': USER_AGENT, accept: 'text/html,application/json,text/plain,*/*;q=0.8', 'accept-language': 'en,de;q=0.8' }, redirect: 'manual' },
+      30_000,
+      signal,
+    );
     const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
     if (location === null) break;
     await response.body?.cancel();
@@ -222,15 +262,34 @@ export function parseDuckDuckGo(html: string): SearchResult[] {
   return results;
 }
 
-/** Asks a search service and returns its answer as JSON. */
-async function getJson(url: string, init: RequestInit, signal?: AbortSignal): Promise<unknown> {
-  const response = await fetch(url, { ...init, signal: withTimeout(20_000, signal) });
-  if (!response.ok) throw new WebError(`The search service answered with status ${response.status}.`);
-  return response.json();
-}
-
 /** The value at `key` of an object, if `value` is one. */
 const field = (value: unknown, key: string): unknown => (value && typeof value === 'object' ? (value as Record<string, unknown>)[key] : undefined);
+
+/**
+ * What a search service says in words when it refuses, such as how long to wait: the text of its
+ * answer, or of the message in its JSON (`{"detail": {"error": …}}`, `{"error": …}`, `{"message": …}`).
+ */
+async function refusalOf(response: Response): Promise<string> {
+  const text = (await response.text()).trim();
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return text.startsWith('<') ? '' : text.slice(0, 300);
+  }
+  const said = [field(field(data, 'detail'), 'error'), field(data, 'detail'), field(data, 'error'), field(data, 'message')].find((value) => typeof value === 'string');
+  return typeof said === 'string' ? said.slice(0, 300) : '';
+}
+
+/** Asks a search service and returns its answer as JSON. */
+async function getJson(url: string, init: RequestInit, signal?: AbortSignal): Promise<unknown> {
+  const response = await request(url, init, 20_000, signal);
+  if (!response.ok) {
+    const said = await refusalOf(response);
+    throw new WebError(`The search service answered with status ${response.status}${said ? `: ${said}` : '.'}`);
+  }
+  return response.json();
+}
 const textOf = (value: unknown): string => (typeof value === 'string' ? value : '');
 
 /** The results of a search service in the common form: a list of objects with title, url and a field for the excerpt. */
@@ -251,26 +310,22 @@ export async function searchWeb(query: string, config: SearchConfig = {}, limit 
     const data = await getJson(`https://api.search.brave.com/res/v1/web/search?q=${q}&count=${limit}`, { headers: { 'x-subscription-token': config.apiKey, accept: 'application/json' } }, signal);
     results = resultsOf(field(field(data, 'web'), 'results'), 'description', (text) => decodeEntities(text.replace(/<[^>]+>/g, '')));
   } else if (provider === 'tavily') {
-    if (!config.apiKey) throw new WebError('The Tavily search needs an API key ("search.apiKey" in the config).');
-    const data = await getJson(
-      'https://api.tavily.com/search',
-      { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${config.apiKey}` }, body: JSON.stringify({ query, max_results: limit }) },
-      signal,
-    );
+    // Without a key Tavily's keyless access answers, free and with a lower limit (docs.tavily.com/documentation/keyless).
+    const access: Record<string, string> = config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : { 'x-tavily-access-mode': 'keyless' };
+    const data = await getJson('https://api.tavily.com/search', { method: 'POST', headers: { 'content-type': 'application/json', ...access }, body: JSON.stringify({ query, max_results: limit }) }, signal);
     results = resultsOf(field(data, 'results'), 'content');
   } else if (provider === 'searxng') {
     if (!config.url) throw new WebError('The SearXNG search needs the address of an instance ("search.url" in the config).');
     const data = await getJson(`${config.url.replace(/\/+$/, '')}/search?q=${q}&format=json`, { headers: { accept: 'application/json' } }, signal);
     results = resultsOf(field(data, 'results'), 'content');
   } else {
-    const response = await fetch(`https://html.duckduckgo.com/html/?q=${q}`, {
-      headers: { 'user-agent': BROWSER_AGENT, 'accept-language': 'en,de;q=0.8' },
-      signal: withTimeout(20_000, signal),
-    });
+    const response = await request(`https://html.duckduckgo.com/html/?q=${q}`, { headers: { 'user-agent': BROWSER_AGENT, 'accept-language': 'en,de;q=0.8' } }, 20_000, signal);
     const html = await response.text();
     results = parseDuckDuckGo(html);
     if (!results.length && (response.status !== 200 || /anomaly|captcha|challenge/i.test(html))) {
-      throw new WebError('The search page refused the request (it limits automated searches). Try again later, fetch a known URL with web_fetch, or configure a search service with an API key.');
+      throw new WebError(
+        'DuckDuckGo refused the search: it turns away automated searches, from some networks every time. The user can set up another search service with "brain config search"; Tavily works even without a key. Until then web_fetch still fetches a known URL.',
+      );
     }
   }
   return results.filter((r) => r.url).slice(0, limit);

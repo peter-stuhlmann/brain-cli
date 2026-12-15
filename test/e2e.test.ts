@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -72,7 +72,9 @@ describe('brain -p against an OpenAI-compatible server', () => {
     expect(system.role).toBe('system');
     expect(system.content).toContain('powered by the model "my-model"');
     expect(system.content).toContain('- Operating system: ');
-    expect(system.content).toContain(`- Working directory: ${workDir}`);
+    // The folder as the system names it: on macOS the temp folder lies behind a link, on Windows it may have a short 8.3 name.
+    const shown = /- Working directory: (.*)/.exec(String(system.content))?.[1] ?? '';
+    expect(realpathSync.native(shown)).toBe(realpathSync.native(workDir));
     expect(system.content).toContain('You have no tools in this session');
   });
 

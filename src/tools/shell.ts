@@ -134,9 +134,12 @@ const ignoreClosedInput = () => undefined;
 
 /** Runs a command to its end and collects what it prints. */
 export function runShell(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal, options: ShellOptions = {}): Promise<ShellResult> {
+  const result: ShellResult = { code: null, output: '', stdout: '', stderr: '', timedOut: false };
+  // Stopped before it started: it is not started at all. Ended right after its start, what the shell
+  // started meanwhile could escape the stop (taskkill ends the tree as it finds it) and act later.
+  if (signal?.aborted) return Promise.resolve(result);
   return new Promise((resolve) => {
     const child = startShell(command, cwd, options);
-    const result: ShellResult = { code: null, output: '', stdout: '', stderr: '', timedOut: false };
     let done = false;
     const collect = (key: 'stdout' | 'stderr') => (chunk: Buffer) => {
       if (result.output.length >= MAX_OUTPUT_CHARS) return;
@@ -180,8 +183,6 @@ export function runShell(command: string, cwd: string, timeoutMs: number, signal
       kill();
     }, timeoutMs);
     signal?.addEventListener('abort', kill, { once: true });
-    // Stopped before it started: it ends at once, as it would have a moment later.
-    if (signal?.aborted) kill();
 
     const finish = (code: number | null) => {
       if (done) return;

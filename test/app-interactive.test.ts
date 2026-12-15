@@ -378,12 +378,14 @@ describe('the end', () => {
     expect(await run.tty.screen()).toContain('Continue this conversation later with: brain --continue (or brain --resume talk)');
   });
 
-  it('says nothing when nothing was said, or nothing is saved', async () => {
+  it('says nothing when nothing was said', async () => {
     const run = start([]);
     await ready(run);
     await run.exit();
     expect(await run.tty.screen()).not.toContain('Continue this conversation later');
-    run.tty.close();
+  });
+
+  it('says nothing when nothing is saved', async () => {
     ws.model.script = [{ text: 'ok' }];
     const unsaved = start(['--no-session-persistence']);
     await ready(unsaved);

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
@@ -413,8 +413,8 @@ describe('sandbox', () => {
     mkdirSync(join(home, '.ssh'), { recursive: true });
     writeFileSync(join(home, '.netrc'), 'machine x');
     const args = bwrapArgs('/p', {}, home);
-    expect(args.join(' ')).toContain(`--tmpfs ${join(home, '.ssh')}`);
-    expect(args.join(' ')).toContain(`--ro-bind /dev/null ${join(home, '.netrc')}`);
+    expect(args.join(' ')).toContain(`--tmpfs ${realpathSync(join(home, '.ssh'))}`);
+    expect(args.join(' ')).toContain(`--ro-bind /dev/null ${realpathSync(join(home, '.netrc'))}`);
     expect(seatbeltProfile('/p', {}, home)).toContain('(deny file-read* (subpath ');
   });
 

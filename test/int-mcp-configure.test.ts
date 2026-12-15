@@ -273,6 +273,70 @@ describe('brain config: what the model can do', () => {
   });
 });
 
+describe('brain config search', () => {
+  const services = ['Tavily', 'Brave Search', 'SearXNG', 'DuckDuckGo'];
+
+  it('sets up Tavily without a key, suggested first', async () => {
+    const run = scriptedTerminal([], ['Tavily', 'No key']);
+    await runConfigCommand(['search'], run.term, { env: {} });
+    expect(run.menus).toEqual([
+      { title: 'Search service', initial: 0, labels: services },
+      { title: 'API key', initial: 0, labels: ['Environment variable', 'Enter the key', 'No key'] },
+    ]);
+    expect(saved().search).toEqual({ provider: 'tavily' });
+    expect(run.logs[0]).toBe('Web search · now: DuckDuckGo\n');
+    expect(run.logs.slice(-2)).toEqual([`\nWeb search: Tavily without a key. Saved to ${configFile()}`, 'It takes effect in the next session.']);
+    expect(run.opened()).toBe(1);
+  });
+
+  it('takes a key from a variable or as typed, an address, and goes back to DuckDuckGo; the current service is suggested', async () => {
+    writeConfig({ profiles: { a: { provider: 'openai', model: 'm' } } });
+    const brave = scriptedTerminal([''], ['Brave Search', 'Environment variable']);
+    await runConfigCommand(['search'], brave.term, { env: {} });
+    expect(saved().search).toEqual({ provider: 'brave', apiKey: 'env:BRAVE_API_KEY' });
+    expect(brave.questions).toEqual(['Variable name [BRAVE_API_KEY]: ']);
+    expect(brave.logs).toContain('Note: BRAVE_API_KEY is not set in this terminal right now.');
+    expect(saved().profiles.a).toEqual({ provider: 'openai', model: 'm' });
+
+    const later = scriptedTerminal([], ['Brave Search', 'Not yet']);
+    await runConfigCommand(['search'], later.term, { env: {} });
+    expect(later.menus[0]!.initial).toBe(1);
+    expect(saved().search).toEqual({ provider: 'brave' });
+
+    const typed = scriptedTerminal(['tvly-1234567890'], ['Tavily', 'Enter the key']);
+    await runConfigCommand(['search'], typed.term, { env: {} });
+    expect(saved().search).toEqual({ provider: 'tavily', apiKey: 'tvly-1234567890' });
+    expect(typed.logs).toContain(`\nWeb search: Tavily, key tvly…90. Saved to ${configFile()}`);
+
+    const searx = scriptedTerminal(['https://searx.example'], ['SearXNG']);
+    await runConfigCommand(['search'], searx.term, { env: {} });
+    expect(saved().search).toEqual({ provider: 'searxng', url: 'https://searx.example' });
+    // Asked again, the address kept is suggested.
+    const again = scriptedTerminal([''], ['SearXNG']);
+    await runConfigCommand(['search'], again.term, { env: {} });
+    expect(again.menus[0]!.initial).toBe(2);
+    expect(again.questions).toEqual(['Address of the instance [https://searx.example]: ']);
+    expect(saved().search).toEqual({ provider: 'searxng', url: 'https://searx.example' });
+
+    const back = scriptedTerminal([], ['DuckDuckGo']);
+    await runConfigCommand(['search'], back.term, { env: {} });
+    expect(saved().search).toBeUndefined();
+    expect(back.logs).toContain(`\nWeb search: DuckDuckGo. Saved to ${configFile()}`);
+  });
+
+  it('suggests Tavily for a service it does not know, changes nothing when cancelled, and needs a terminal', async () => {
+    writeConfig({ profiles: {}, search: { provider: 'bing' } });
+    const cancelled = scriptedTerminal([], [null]);
+    await expect(runConfigCommand(['search'], cancelled.term, { env: {} })).rejects.toThrow(new ConfigError('Cancelled.'));
+    expect(cancelled.menus[0]!.initial).toBe(0);
+    expect(saved().search).toEqual({ provider: 'bing' });
+    const interrupted = scriptedTerminal([CTRL_C], ['SearXNG']);
+    await expect(runConfigCommand(['search'], interrupted.term, { env: {} })).rejects.toThrow('Cancelled.');
+    expect(interrupted.cancelled()).toBe(1);
+    await expect(runConfigCommand(['search'], scriptedTerminal([], [], false).term)).rejects.toThrow(`\`brain config search\` needs a terminal. You can also edit ${configFile()} directly.`);
+  });
+});
+
 describe('brain config: the other actions', () => {
   it('lists the profiles without giving keys away', async () => {
     const empty = scriptedTerminal([], []);
@@ -307,8 +371,26 @@ describe('brain config: the other actions', () => {
       '    region:   eu-west-1',
       '    aws:      profile work',
       '    apiKey:   ****',
+      '\n  web search: DuckDuckGo (change it with: brain config search)',
       `\n* = default   file: ${configFile()}`,
     ]);
+  });
+
+  it('names the web search service in the list, with its key masked or its address', async () => {
+    const profiles = { a: { provider: 'openai', model: 'm' } };
+    const shown = async (search: object) => {
+      writeConfig({ profiles, search });
+      const listed = scriptedTerminal([], []);
+      await runConfigCommand(['list'], listed.term);
+      return listed.logs.find((line) => line.includes('web search'))!.replace(' (change it with: brain config search)', '').trim();
+    };
+    expect(await shown({})).toBe('web search: DuckDuckGo');
+    expect(await shown({ provider: 'duckduckgo' })).toBe('web search: DuckDuckGo');
+    expect(await shown({ provider: 'tavily' })).toBe('web search: Tavily without a key');
+    expect(await shown({ provider: 'tavily', apiKey: 'tvly-1234567890' })).toBe('web search: Tavily, key tvly…90');
+    expect(await shown({ provider: 'brave', apiKey: 'env:BRAVE_API_KEY' })).toBe('web search: Brave Search, key env:BRAVE_API_KEY');
+    expect(await shown({ provider: 'searxng', url: 'https://searx.example' })).toBe('web search: SearXNG at https://searx.example');
+    expect(await shown({ provider: 'searxng' })).toBe('web search: SearXNG at -');
   });
 
   it('shows a profile without a key as such', async () => {
@@ -351,6 +433,6 @@ describe('brain config: the other actions', () => {
     const { term } = scriptedTerminal([], []);
     await expect(runConfigCommand(['default'], term)).rejects.toThrow(new ConfigError('Usage: brain config default <profile>. Unknown profile "".'));
     await expect(runConfigCommand(['remove', 'nope'], term)).rejects.toThrow('Usage: brain config remove <profile>. Unknown profile "nope".');
-    await expect(runConfigCommand(['frobnicate'], term)).rejects.toThrow('Unknown config action "frobnicate". Use: add, list, path, check [name], keychain, default <name>, remove <name>.');
+    await expect(runConfigCommand(['frobnicate'], term)).rejects.toThrow('Unknown config action "frobnicate". Use: add, list, path, check [name], keychain, search, default <name>, remove <name>.');
   });
 });

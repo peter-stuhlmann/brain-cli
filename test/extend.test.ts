@@ -505,7 +505,8 @@ describe('plugins', () => {
     expect(missing.stderr).toContain('is not loaded');
   });
 
-  it('are installed, switched off and removed with "brain plugin"', async () => {
+  // Each of these starts brain several times; what a test only builds on is set up in this process.
+  it('are checked, installed and shown with "brain plugin"', async () => {
     const root = makePlugin(join(workDir, 'kit'));
     expect((await brain(['plugin', 'list'])).stderr).toContain('No plugins are installed.');
     expect((await brain(['plugin', 'validate', root])).stderr).toContain('Valid. The plugin "kit" 1.2.0 brings: 2 skills, 1 sub-agent, 1 hook, 1 MCP server.');
@@ -517,8 +518,10 @@ describe('plugins', () => {
     expect(listed.stderr).toContain('kit 1.2.0');
     expect(listed.stderr).toContain('A kit of helpers');
     expect((await brain(['plugin', 'details', 'kit'])).stderr).toContain(`Folder:  ${root}`);
+  });
 
-    // From now on every session uses it.
+  it('once installed, are used by every session until switched off with "brain plugin"', async () => {
+    await installPlugin(makePlugin(join(workDir, 'kit')));
     model.script = [{ text: 'Bye!' }];
     expect((await brain(['-p', '/kit:bye', '--no-mcp', ...endpoint()])).stdout).toBe('Bye!\n');
     expect(lastUser(model.requests[0]!)).toMatch(/Say goodbye\.$/);
@@ -529,7 +532,12 @@ describe('plugins', () => {
     await brain(['-p', '/kit:bye', '--no-mcp', ...endpoint()]);
     expect(lastUser(model.requests[1]!)).toMatch(/\/kit:bye$/);
     expect((await brain(['plugin', 'enable', 'kit'])).stderr).toContain('switched on');
+    expect(listInstalled()).toMatchObject([{ name: 'kit', enabled: true }]);
+  });
 
+  it('are removed with "brain plugin", which leaves a folder of the user where it is', async () => {
+    const root = makePlugin(join(workDir, 'kit'));
+    await installPlugin(root);
     expect((await brain(['plugin', 'uninstall', 'kit'])).stderr).toContain('Removed the plugin "kit".');
     expect(existsSync(root)).toBe(true); // a folder of the user is left where it is
     const again = await brain(['plugin', 'uninstall', 'kit']);
@@ -563,14 +571,23 @@ describe('plugins', () => {
     put(join(market, 'plugins', 'kit', '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'kit', version: '1.3.0' }));
     expect((await brain(['plugin', 'update', 'kit'])).stderr).toContain('Updated the plugin "kit@team" to 1.3.0.');
 
-    expect((await brain(['plugin', 'install', 'nothing@team'])).stderr).toContain('The marketplace "team" has no plugin "nothing".');
-    expect((await brain(['plugin', 'install', 'kit@nowhere'])).stderr).toContain('There is no marketplace "nowhere".');
-    expect((await brain(['plugin', 'install', 'escape@team'])).stderr).toContain('points outside its marketplace');
-    expect((await brain(['plugin', 'install', 'odd@team'])).stderr).toContain('a kind of source brain cannot fetch (svn)');
-
     expect((await brain(['plugin', 'marketplace', 'remove', 'team'])).stderr).toContain('Removed the marketplace "team".');
     expect(existsSync(market)).toBe(true);
     expect(listInstalled()).toHaveLength(1); // what was installed from it stays
+  });
+
+  it('from a marketplace, say why one cannot be installed', async () => {
+    const market = join(workDir, 'market');
+    put(
+      join(market, '.claude-plugin', 'marketplace.json'),
+      JSON.stringify({ name: 'team', owner: { name: 'Team' }, plugins: [{ name: 'escape', source: '../outside' }, { name: 'odd', source: { source: 'svn', url: 'svn://example.com/x' } }] }),
+    );
+    await addMarketplace(market);
+    await expect(installPlugin('nothing@team')).rejects.toThrow('The marketplace "team" has no plugin "nothing".');
+    await expect(installPlugin('kit@nowhere')).rejects.toThrow('There is no marketplace "nowhere".');
+    await expect(installPlugin('escape@team')).rejects.toThrow('points outside its marketplace');
+    await expect(installPlugin('odd@team')).rejects.toThrow('a kind of source brain cannot fetch (svn)');
+    expect(listInstalled()).toEqual([]);
   });
 
   it('can be limited to the marketplaces an administrator names', async () => {

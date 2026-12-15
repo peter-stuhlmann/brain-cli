@@ -29,7 +29,7 @@ Bevor `brain` etwas verändert, fragt es dich. Während es arbeitet, kannst du w
 
 ## Installation
 
-Voraussetzung ist Node.js 20 oder neuer. Zum Herunterladen brauchst du Git.
+Voraussetzung ist Node.js 20.3 oder neuer. Zum Herunterladen brauchst du Git.
 
 ```bash
 git clone https://github.com/peter-stuhlmann/brain-cli.git brain
@@ -145,6 +145,7 @@ brain config                  # ein Profil anlegen (auch: brain config add)
 brain config list             # alle Profile; * markiert den Standard
 brain config check [name]     # noch einmal prüfen, was das Modell eines Profils kann
 brain config keychain         # Schlüssel aus der Config in den Schlüsselbund verschieben
+brain config search           # den Dienst für die Websuche einrichten, siehe Web
 brain config default claude   # Standardprofil festlegen
 brain config remove claude    # Profil löschen
 brain config path             # wo die Config liegt
@@ -544,20 +545,27 @@ Geplante Prompts werden gesendet, wenn gerade nichts läuft. Ein Auftrag, den da
 ### Web
 
 - **`web_fetch`** ruft eine Adresse ab und wandelt HTML in lesbaren Text um. Eine Adresse ohne Schema, auch `localhost:3000/api`, gilt als `https`. Lange Seiten kommen in Stücken von 30000 Zeichen. Weiterleitungen folgt es nur auf demselben Host (mit oder ohne `www.`). Führt eine auf einen anderen Host, erfährt das Modell die neue Adresse und muss sie selbst abrufen. Dafür fragt `brain` erneut, und Regeln wie `deny: ["web:localhost"]` lassen sich so nicht über eine Weiterleitung umgehen.
-- **`web_search`** sucht ohne Einrichtung über die HTML-Seite von DuckDuckGo. Das ist keine offizielle Schnittstelle und kann automatische Anfragen ablehnen.
+- **`web_search`** sucht ohne Einrichtung über die HTML-Seite von DuckDuckGo. Das ist keine offizielle Schnittstelle. DuckDuckGo lehnt automatische Anfragen ab, aus manchen Netzen (VPN, Firmennetz, geteilte Adressen) jedes Mal. Die Meldung lautet dann „DuckDuckGo refused the search“.
 
-Für verlässliche Suche trägst du in der Config einen Dienst mit API-Key ein:
+Verlässlicher ist ein Suchdienst mit eigener Schnittstelle. `brain config search` richtet ihn ein: Dienst wählen, dann den Key als Umgebungsvariable, im Schlüsselbund oder in der Config ablegen. Am einfachsten ist Tavily. Es geht sogar ohne Key, mit niedrigerem Limit. Ein kostenloser Key von [app.tavily.com](https://app.tavily.com) gibt mehr Suchen im Monat, ohne Kreditkarte. `brain config list` zeigt, welcher Dienst eingestellt ist. Von Hand sieht der Eintrag in der Config so aus:
 
 ```json
-{ "search": { "provider": "brave", "apiKey": "env:BRAVE_API_KEY" } }
+{ "search": { "provider": "tavily", "apiKey": "env:TAVILY_API_KEY" } }
 ```
 
 | `provider` | Braucht |
 |---|---|
 | `duckduckgo` (Standard) | nichts |
-| `brave` | `apiKey` |
-| `tavily` | `apiKey` |
+| `tavily` | nichts; mit `apiKey` ein höheres Limit |
+| `brave` | `apiKey` von [api-dashboard.search.brave.com](https://api-dashboard.search.brave.com) |
 | `searxng` | `url` der eigenen Instanz |
+
+Die Suchanfragen gehen an den gewählten Dienst, ohne Einrichtung also an DuckDuckGo.
+
+Kommt eine Anfrage nicht durch, nennt die Fehlermeldung den Grund. Kommt der Browser auf demselben Rechner durch, `brain` aber nicht, liegt es meist an einer dieser zwei Ursachen. Node.js übernimmt nämlich weder die Zertifikate noch den Proxy aus den Systemeinstellungen (macOS-Schlüsselbund, Windows-Zertifikatspeicher).
+
+- **Zertifikat** (`UNABLE_TO_GET_ISSUER_CERT_LOCALLY`, `SELF_SIGNED_CERT_IN_CHAIN` und ähnliche): Ein Programm schaut in HTTPS-Verbindungen hinein, etwa ein Virenscanner oder die Firewall einer Firma. Es nutzt dafür ein eigenes Zertifikat. Dieses gibst du Node.js mit `NODE_EXTRA_CA_CERTS=/pfad/zum/zertifikat.pem`. Ein aktuelles Node.js nimmt mit `NODE_OPTIONS=--use-system-ca` die Zertifikate des Systems.
+- **Proxy** (`ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`): Trag die Adresse in `HTTPS_PROXY` ein und setz bei einem aktuellen Node.js zusätzlich `NODE_USE_ENV_PROXY=1`.
 
 ### Unter-Agenten
 

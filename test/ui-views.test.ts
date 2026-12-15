@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
+import { SPINNER_INTERVAL_MS } from '../src/spinner.js';
 import { GLYPH } from '../src/theme.js';
 import { footerRows, inputRows } from './support/ui-screen.js';
 import { openTty, type Tty, type TtyOptions } from './support/ui-tty.js';
@@ -183,6 +184,22 @@ describe("the user's editor", () => {
     expect(footerRows(await t.screen())).toEqual(['  status']);
     t.term.cancelQuestion();
     await answer;
+  });
+
+  it('keeps a turning spinner off the screen while the editor has it, and lets it turn again afterwards', async () => {
+    let closeEditor: (done: boolean) => void = () => undefined;
+    const t = chat({ env: { VISUAL: 'vi' }, runEditor: () => new Promise<boolean>((resolve) => (closeEditor = resolve)) });
+    t.term.startSpinner('Working');
+    await t.waitFor(`${GLYPH.spinner[0]} Working`);
+    const opened = t.term.openInEditor('f.txt');
+    const taken = await t.waitFor((screen) => !screen.includes('Working'));
+    // Several turns pass while the editor has the terminal: none of them draws.
+    await new Promise((resolve) => setTimeout(resolve, SPINNER_INTERVAL_MS * 5));
+    expect(await t.screen()).toBe(taken);
+    closeEditor(true);
+    expect(await opened).toBe(true);
+    await t.waitFor('Working');
+    t.term.stopSpinner();
   });
 
   it('waits behind a menu, and is not run without a command', async () => {

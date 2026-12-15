@@ -173,12 +173,32 @@ describe('searchWeb', () => {
     expect(await searchWeb('q', { provider: 'searxng', url: 'https://searx.example' })).toEqual([{ title: '', url: 'https://s', snippet: '' }]);
   });
 
-  it('says what a search service needs, and when it refuses', async () => {
+  it('asks Tavily without a key through its keyless access', async () => {
+    const requests = stub(() => json({ results: [{ title: 'T', url: 'https://t', content: 'c' }] }));
+    expect(await searchWeb('q', { provider: 'tavily' })).toEqual([{ title: 'T', url: 'https://t', snippet: 'c' }]);
+    expect(requests[0]!.init?.headers).toEqual({ 'content-type': 'application/json', 'x-tavily-access-mode': 'keyless' });
+    stub(() => json({}));
+    await searchWeb('q', { provider: 'tavily', apiKey: 'tvly-k' });
+  });
+
+  it('says what a search service needs, and when it refuses with what it says', async () => {
     await expect(searchWeb('q', { provider: 'brave' })).rejects.toThrow('The Brave search needs an API key');
-    await expect(searchWeb('q', { provider: 'tavily' })).rejects.toThrow('The Tavily search needs an API key');
     await expect(searchWeb('q', { provider: 'searxng' })).rejects.toThrow('The SearXNG search needs the address');
     stub(() => json({}, 401));
     await expect(searchWeb('q', { provider: 'tavily', apiKey: 'bad' })).rejects.toThrow(new WebError('The search service answered with status 401.'));
+    const refused = async (body: string) => {
+      stub(() => new Response(body, { status: 429 }));
+      return ((await searchWeb('q', { provider: 'tavily' }).catch((err: unknown) => err)) as Error).message;
+    };
+    expect(await refused(JSON.stringify({ detail: { error: 'Wait a minute.' } }))).toBe('The search service answered with status 429: Wait a minute.');
+    expect(await refused(JSON.stringify({ detail: 'Too many.' }))).toBe('The search service answered with status 429: Too many.');
+    expect(await refused(JSON.stringify({ error: 'Slow down.' }))).toBe('The search service answered with status 429: Slow down.');
+    expect(await refused(JSON.stringify({ message: 'Later.' }))).toBe('The search service answered with status 429: Later.');
+    expect(await refused(JSON.stringify({ error: { code: 7 } }))).toBe('The search service answered with status 429.');
+    expect(await refused('  Rate limit reached, retry in 30 s.  ')).toBe('The search service answered with status 429: Rate limit reached, retry in 30 s.');
+    expect(await refused('<html><body>Too many requests</body></html>')).toBe('The search service answered with status 429.');
+    expect(await refused('')).toBe('The search service answered with status 429.');
+    expect(await refused('x'.repeat(500))).toBe(`The search service answered with status 429: ${'x'.repeat(300)}`);
   });
 
   it('reads the DuckDuckGo page without a key, and says when it refuses', async () => {
@@ -189,8 +209,63 @@ describe('searchWeb', () => {
     stub(() => new Response('<p>no results</p>'));
     expect(await searchWeb('q', { provider: 'duckduckgo' }, 8, new AbortController().signal)).toEqual([]);
     stub(() => new Response('please solve this captcha'));
-    await expect(searchWeb('q')).rejects.toThrow('The search page refused the request');
+    await expect(searchWeb('q')).rejects.toThrow(
+      new WebError('DuckDuckGo refused the search: it turns away automated searches, from some networks every time. The user can set up another search service with "brain config search"; Tavily works even without a key. Until then web_fetch still fetches a known URL.'),
+    );
     stub(() => new Response('', { status: 202 }));
     await expect(searchWeb('q')).rejects.toThrow(WebError);
+  });
+});
+
+describe('a request that gets no answer', () => {
+  /** What fetch of Node.js throws: "fetch failed", with the reason in `cause`. */
+  const failed = (code: string) => new TypeError('fetch failed', { cause: Object.assign(new Error(code), { code }) });
+  const failing = (err: unknown) => vi.stubGlobal('fetch', async () => Promise.reject(err));
+
+  it('names a certificate Node.js cannot check, and how to give it the right one', async () => {
+    for (const code of ['UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'SELF_SIGNED_CERT_IN_CHAIN', 'CERT_HAS_EXPIRED', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'DEPTH_ZERO_SELF_SIGNED_CERT']) {
+      failing(failed(code));
+      const error = await searchWeb('q').catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(WebError);
+      expect((error as Error).message).toMatch(new RegExp(`^The connection to html\\.duckduckgo\\.com was refused: its certificate could not be checked \\(${code}\\)\\.`));
+      expect((error as Error).message).toContain('NODE_EXTRA_CA_CERTS');
+      expect((error as Error).message).toContain('--use-system-ca');
+    }
+  });
+
+  it('names a name that cannot be found, a connection that fails, a time that runs out', async () => {
+    failing(failed('ENOTFOUND'));
+    await expect(fetchPage('https://example.com/a')).rejects.toThrow(new WebError('The name example.com could not be found (ENOTFOUND): there is no network, or no name server can be reached.'));
+    failing(failed('EAI_AGAIN'));
+    await expect(searchWeb('q', { provider: 'brave', apiKey: 'k' })).rejects.toThrow('The name api.search.brave.com could not be found (EAI_AGAIN)');
+    failing(failed('ECONNREFUSED'));
+    await expect(searchWeb('q', { provider: 'searxng', url: 'https://searx.example:8443' })).rejects.toThrow(
+      new WebError('No connection to searx.example:8443 (ECONNREFUSED). If this computer reaches the web through a proxy: Node.js does not take it from the system settings. Set HTTPS_PROXY to its address and, with a recent Node.js, NODE_USE_ENV_PROXY=1.'),
+    );
+    failing(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+    await expect(fetchPage('https://example.com/a')).rejects.toThrow(new WebError('example.com did not answer within 30 s.'));
+    await expect(searchWeb('q')).rejects.toThrow(new WebError('html.duckduckgo.com did not answer within 20 s.'));
+  });
+
+  it('passes on what it cannot explain, and anything thrown that is no error', async () => {
+    failing(new TypeError('fetch failed'));
+    await expect(fetchPage('https://example.com/a')).rejects.toThrow(new WebError('The request to example.com failed: fetch failed.'));
+    failing(new TypeError('fetch failed', { cause: 'just text' }));
+    await expect(fetchPage('https://example.com/a')).rejects.toThrow('The request to example.com failed: fetch failed.');
+    failing('a string');
+    await expect(fetchPage('https://example.com/a')).rejects.toThrow(new WebError('The request to example.com failed: a string.'));
+  });
+
+  it('leaves a stop of the turn as it is, also when it comes while the request runs', async () => {
+    const stop = new AbortController();
+    const stopped = new DOMException('This operation was aborted', 'AbortError');
+    vi.stubGlobal('fetch', async () => {
+      stop.abort();
+      throw stopped;
+    });
+    await expect(fetchPage('https://example.com/a', stop.signal)).rejects.toBe(stopped);
+    // A failure before the stop is still explained.
+    failing(failed('ECONNRESET'));
+    await expect(searchWeb('q', {}, 8, new AbortController().signal)).rejects.toThrow('No connection to html.duckduckgo.com (ECONNRESET).');
   });
 });

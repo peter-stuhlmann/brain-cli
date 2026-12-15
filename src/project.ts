@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { realPath } from './approval.js';
 import { fromClaudeSettings, type ClaudeFolders } from './claude-files.js';
 import { configDir } from './config.js';
 import { mergeHooks, normalizeHooks, type HookConfig } from './hooks.js';
@@ -155,16 +156,21 @@ function readTrust(kind: TrustKind): Record<string, string> {
   }
 }
 
-/** True when the user agreed to exactly this version of the project's files. */
+/**
+ * True when the user agreed to exactly this version of the project's files. The folder counts by
+ * where it really is, however it is written (through a link, by the short 8.3 name of Windows, with
+ * another case of the drive letter); an agreement kept under the spelling of then holds too.
+ */
 export function isProjectTrusted(cwd: string, hash: string, kind: TrustKind = 'mcp'): boolean {
-  return readTrust(kind)[cwd] === hash;
+  const trusted = readTrust(kind);
+  return trusted[realPath(cwd)] === hash || trusted[cwd] === hash;
 }
 
-/** Remembers that the user agreed to this version of the project's files. */
+/** Remembers that the user agreed to this version of the project's files, for the folder where it really is. */
 export function trustProject(cwd: string, hash: string, kind: TrustKind = 'mcp'): void {
   try {
     mkdirSync(configDir(), { recursive: true });
-    writeFileSync(trustFile(kind), `${JSON.stringify({ ...readTrust(kind), [cwd]: hash }, null, 2)}\n`);
+    writeFileSync(trustFile(kind), `${JSON.stringify({ ...readTrust(kind), [realPath(cwd)]: hash }, null, 2)}\n`);
   } catch {
     // the question is simply asked again next time
   }
